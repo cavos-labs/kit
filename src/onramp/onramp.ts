@@ -63,7 +63,12 @@ export interface OnrampSession {
   /** Opens this session in Stripe's widget. Treat it as a secret: do not log or share it. */
   clientSecret: string;
   publishableKey: string;
-  /** Stripe's hosted page for this session, for clients that cannot embed. Also a secret. */
+  /**
+   * Whether Stripe will render its widget on this page. Stripe renders it only
+   * at the top level of domains on Cavos's onramp allowlist (localhost always).
+   */
+  embed: boolean;
+  /** Stripe's hosted page for this session, for pages that cannot embed. Also a secret. */
   url: string | null;
 }
 
@@ -90,6 +95,7 @@ export async function startOnramp(opts: StartOnrampOptions): Promise<OnrampSessi
     mode?: string;
     client_secret?: string;
     publishable_key?: string;
+    embed?: boolean;
     url?: string | null;
   };
 
@@ -109,7 +115,8 @@ export async function startOnramp(opts: StartOnrampOptions): Promise<OnrampSessi
     !CLIENT_SECRET.test(data.client_secret ?? "") ||
     !PUBLISHABLE_KEY.test(data.publishable_key ?? "") ||
     !data.publishable_key!.startsWith(`pk_${mode}_`) ||
-    (data.url != null && !data.url.startsWith("https://"))
+    (data.url != null && !data.url.startsWith("https://")) ||
+    (!data.embed && !data.url)
   ) {
     throw new Error("kit/onramp: malformed session response");
   }
@@ -118,6 +125,7 @@ export async function startOnramp(opts: StartOnrampOptions): Promise<OnrampSessi
     mode,
     clientSecret: data.client_secret!,
     publishableKey: data.publishable_key!,
+    embed: data.embed === true,
     url: data.url ?? null,
   };
 }
@@ -140,7 +148,26 @@ export interface OnrampResult {
   status: OnrampStatus | null;
 }
 
-const SOURCE = "cavos-onramp";
+/** The user closed the modal before the purchase could start. */
+export class OnrampClosedError extends Error {
+  constructor() {
+    super("kit/onramp: closed");
+    this.name = "OnrampClosedError";
+  }
+}
+
+// Stripe's onramp script needs Stripe.js on the page first; both must load from Stripe.
+const STRIPE_JS = "https://js.stripe.com/endive/stripe.js";
+const ONRAMP_JS = "https://crypto-js.stripe.com/crypto-onramp-outer.js";
+
+interface StripeOnrampWidget {
+  addEventListener(type: string, listener: (event: { payload?: { session?: { status?: unknown } } }) => void): unknown;
+  mount(element: HTMLElement): unknown;
+}
+type StripeOnrampConstructor = (publishableKey: string) => {
+  createSession(options: { clientSecret: string; appearance?: { theme: "light" | "dark" } }): StripeOnrampWidget;
+};
+
 const STATUSES: readonly string[] = [
   "initialized",
   "requires_payment",
@@ -150,103 +177,104 @@ const STATUSES: readonly string[] = [
 ];
 
 /**
- * Browser: open the onramp in a Cavos modal over the current page. The user
- * never leaves the app. Resolves when the user closes the modal, with the last
- * status Stripe reported; the webhook is the record of what was delivered.
- * Rejects (and closes the modal) when the session cannot be started.
+ * Browser: buy in a Cavos modal over the current page; the user never leaves
+ * the app. Resolves when the user closes the modal, with the last status Stripe
+ * reported; the webhook is the record of what was delivered. Rejects (and
+ * closes the modal) when the session cannot be started.
  *
- * Stripe renders its widget only on allowlisted domains, so the modal frames
- * `<baseUrl>/onramp`, which mounts it; the session's client secret is handed
- * over by postMessage to that origin only, never in a URL.
+ * Stripe renders its widget only at the top level of allowlisted domains, so
+ * the widget is mounted straight into the page. The page's CSP must allow
+ * scripts and frames from https://js.stripe.com and https://crypto-js.stripe.com.
+ * On a domain that is not on Cavos's allowlist the modal offers Stripe's hosted
+ * page in a window instead.
  */
 export function openOnramp(opts: OpenOnrampOptions): Promise<OnrampResult> {
-  const pageUrl = new URL("/onramp", opts.baseUrl);
   const theme = opts.theme === "dark" ? "dark" : "light";
-  const modal = mountModal(pageUrl.href, theme);
+  const modal = mountModal(theme);
 
   return new Promise<OnrampResult>((resolve, reject) => {
     let session: OnrampSession | null = null;
-    let pageReady = false;
-    let sent = false;
     let status: OnrampStatus | null = null;
     let done = false;
 
     const finish = (error?: unknown) => {
       if (done) return;
       done = true;
-      window.removeEventListener("message", onMessage);
       modal.destroy();
       if (error !== undefined) reject(error);
       else resolve({ onrampId: session!.onrampId, status });
     };
+    modal.onClose(() => (session ? finish() : finish(new OnrampClosedError())));
 
-    const send = () => {
-      if (sent || !pageReady || !session) return;
-      sent = true;
-      modal.frame.contentWindow?.postMessage(
-        {
-          source: SOURCE,
-          type: "session",
-          clientSecret: session.clientSecret,
-          publishableKey: session.publishableKey,
-          theme,
-        },
-        pageUrl.origin,
-      );
+    const report = (next: unknown) => {
+      if (typeof next !== "string" || !STATUSES.includes(next)) return;
+      status = next as OnrampStatus;
+      opts.onStatus?.(status);
     };
 
-    function onMessage(event: MessageEvent) {
-      if (event.source !== modal.frame.contentWindow || event.origin !== pageUrl.origin) return;
-      const data = event.data as { source?: unknown; type?: unknown; status?: unknown; code?: unknown } | null;
-      if (!data || data.source !== SOURCE) return;
-      if (data.type === "ready") {
-        pageReady = true;
-        send();
-      } else if (data.type === "status" && typeof data.status === "string" && STATUSES.includes(data.status)) {
-        status = data.status as OnrampStatus;
-        opts.onStatus?.(status);
-      } else if (data.type === "error") {
-        finish(new Error(`kit/onramp: ${typeof data.code === "string" ? data.code : "widget failed"}`));
-      }
-    }
-
-    window.addEventListener("message", onMessage);
-    modal.onClose(() => {
-      if (session) finish();
-      else finish(new OnrampClosedError());
-    });
-
-    startOnramp(opts).then(
-      (s) => {
+    startOnramp(opts)
+      .then(async (s) => {
         if (done) return;
         session = s;
-        send();
-      },
-      (error) => finish(error),
-    );
+        if (!s.embed) {
+          modal.showHostedLink(s.url!);
+          return;
+        }
+        const StripeOnramp = await loadStripeOnramp();
+        if (done) return;
+        const widget = StripeOnramp(s.publishableKey).createSession({
+          clientSecret: s.clientSecret,
+          appearance: { theme },
+        });
+        widget.addEventListener("onramp_ui_loaded", () => modal.loaded());
+        widget.addEventListener("onramp_session_updated", (event) => report(event?.payload?.session?.status));
+        widget.mount(modal.body);
+      })
+      .catch((error) => finish(error));
   });
 }
 
-/** The user closed the modal before the purchase could start. */
-export class OnrampClosedError extends Error {
-  constructor() {
-    super("kit/onramp: closed");
-    this.name = "OnrampClosedError";
-  }
+function loadScript(src: string, ready: () => boolean): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (ready()) return resolve();
+    const failed = () => reject(new Error(`kit/onramp: could not load ${src}`));
+    let script = document.querySelector<HTMLScriptElement>(`script[src="${src}"]`);
+    if (!script) {
+      script = document.createElement("script");
+      script.src = src;
+      document.head.append(script);
+    }
+    script.addEventListener("load", () => (ready() ? resolve() : failed()), { once: true });
+    script.addEventListener("error", failed, { once: true });
+  });
+}
+
+async function loadStripeOnramp(): Promise<StripeOnrampConstructor> {
+  const w = window as unknown as { Stripe?: unknown; StripeOnramp?: StripeOnrampConstructor };
+  await loadScript(STRIPE_JS, () => !!w.Stripe);
+  await loadScript(ONRAMP_JS, () => !!w.StripeOnramp);
+  return w.StripeOnramp!;
 }
 
 interface Modal {
-  frame: HTMLIFrameElement;
+  /** Where Stripe's widget mounts. */
+  body: HTMLElement;
+  loaded(): void;
+  showHostedLink(url: string): void;
   onClose(listener: () => void): void;
   destroy(): void;
 }
 
-function mountModal(src: string, theme: "light" | "dark"): Modal {
+const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
+
+function mountModal(theme: "light" | "dark"): Modal {
   const doc = document;
   const previousFocus = doc.activeElement as HTMLElement | null;
   const previousOverflow = doc.body.style.overflow;
   const mobile = window.matchMedia?.("(max-width: 640px)").matches ?? false;
   const surface = theme === "dark" ? "#111" : "#fff";
+  const ink = theme === "dark" ? "#fff" : "#111";
+  const muted = theme === "dark" ? "rgba(255,255,255,0.6)" : "rgba(0,0,0,0.55)";
   let closeListener: (() => void) | null = null;
 
   const overlay = doc.createElement("div");
@@ -265,17 +293,29 @@ function mountModal(src: string, theme: "light" | "dark"): Modal {
     background: "rgba(0,0,0,0.5)",
     backdropFilter: "blur(10px)",
     webkitBackdropFilter: "blur(10px)",
+    fontFamily: FONT,
   } as Partial<CSSStyleDeclaration>);
 
   const card = doc.createElement("div");
   Object.assign(card.style, {
     position: "relative",
+    display: "flex",
+    flexDirection: "column",
     width: mobile ? "100%" : "min(440px, 100%)",
     height: mobile ? "92vh" : "min(720px, calc(100vh - 32px))",
     background: surface,
+    color: ink,
     borderRadius: mobile ? "16px 16px 0 0" : "16px",
     overflow: "hidden",
     boxShadow: "0 24px 64px rgba(0,0,0,0.25)",
+  } as Partial<CSSStyleDeclaration>);
+
+  const header = doc.createElement("div");
+  Object.assign(header.style, {
+    display: "flex",
+    justifyContent: "flex-end",
+    padding: "8px 8px 0",
+    flex: "0 0 auto",
   } as Partial<CSSStyleDeclaration>);
 
   const close = doc.createElement("button");
@@ -283,28 +323,30 @@ function mountModal(src: string, theme: "light" | "dark"): Modal {
   close.setAttribute("aria-label", "Close");
   close.textContent = "\u00d7";
   Object.assign(close.style, {
-    position: "absolute",
-    top: "8px",
-    right: "8px",
-    zIndex: "1",
     width: "32px",
     height: "32px",
     border: "0",
     borderRadius: "8px",
     background: "transparent",
-    color: theme === "dark" ? "#fff" : "#111",
+    color: ink,
     fontSize: "22px",
     lineHeight: "32px",
     cursor: "pointer",
   } as Partial<CSSStyleDeclaration>);
 
-  const frame = doc.createElement("iframe");
-  frame.src = src;
-  frame.title = "Buy USDC";
-  // Identity checks use the camera; card payments may use Payment Request and passkeys.
-  frame.allow = "camera; payment; publickey-credentials-get; clipboard-write";
-  frame.referrerPolicy = "no-referrer";
-  Object.assign(frame.style, { width: "100%", height: "100%", border: "0", display: "block", background: surface });
+  const body = doc.createElement("div");
+  Object.assign(body.style, { flex: "1 1 auto", overflowY: "auto" } as Partial<CSSStyleDeclaration>);
+
+  const status = doc.createElement("div");
+  status.setAttribute("role", "status");
+  Object.assign(status.style, {
+    position: "absolute",
+    inset: "48px 24px auto",
+    textAlign: "center",
+    fontSize: "14px",
+    color: muted,
+  } as Partial<CSSStyleDeclaration>);
+  status.textContent = "Loading…";
 
   const requestClose = () => closeListener?.();
   const onKey = (e: KeyboardEvent) => {
@@ -313,14 +355,57 @@ function mountModal(src: string, theme: "light" | "dark"): Modal {
   close.addEventListener("click", requestClose);
   doc.addEventListener("keydown", onKey);
 
-  card.append(frame, close);
+  header.append(close);
+  card.append(header, body, status);
   overlay.append(card);
   doc.body.append(overlay);
   doc.body.style.overflow = "hidden";
   close.focus();
 
   return {
-    frame,
+    body,
+    loaded() {
+      status.remove();
+    },
+    showHostedLink(url) {
+      status.remove();
+      const box = doc.createElement("div");
+      Object.assign(box.style, {
+        padding: "40px 28px",
+        textAlign: "center",
+        fontSize: "15px",
+        lineHeight: "1.5",
+      } as Partial<CSSStyleDeclaration>);
+      const text = doc.createElement("p");
+      text.textContent = "Stripe completes this purchase in its own secure window.";
+      Object.assign(text.style, { margin: "0 0 20px", color: muted } as Partial<CSSStyleDeclaration>);
+      const go = doc.createElement("button");
+      go.type = "button";
+      go.textContent = "Continue with Stripe";
+      Object.assign(go.style, {
+        border: "0",
+        borderRadius: "8px",
+        padding: "12px 18px",
+        background: "#402AFF",
+        color: "#fff",
+        fontSize: "15px",
+        fontWeight: "600",
+        cursor: "pointer",
+        fontFamily: "inherit",
+      } as Partial<CSSStyleDeclaration>);
+      go.addEventListener("click", () => {
+        const popup = window.open(url, "cavos-onramp", "popup,width=480,height=760");
+        if (!popup) {
+          text.textContent = "Your browser blocked the Stripe window. Allow pop-ups for this site and try again.";
+          return;
+        }
+        popup.opener = null;
+        text.textContent = "Finish in the Stripe window, then close this.";
+        go.remove();
+      });
+      box.append(text, go);
+      body.append(box);
+    },
     onClose(listener) {
       closeListener = listener;
     },

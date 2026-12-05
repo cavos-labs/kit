@@ -17,6 +17,7 @@ const OK = {
   mode: "test",
   client_secret: "cos_1Abc_secret_Xyz",
   publishable_key: "pk_test_123",
+  embed: true,
   url: "https://crypto.link.com?session_hash=x",
 };
 
@@ -40,6 +41,7 @@ describe("startOnramp", () => {
       mode: "test",
       clientSecret: "cos_1Abc_secret_Xyz",
       publishableKey: "pk_test_123",
+      embed: true,
       url: "https://crypto.link.com?session_hash=x",
     });
     const [url, init] = fetchMock.mock.calls[0] as unknown as [URL, RequestInit];
@@ -84,13 +86,19 @@ describe("startOnramp", () => {
     ["a secret key in place of the publishable key", { publishable_key: "sk_test_123" }],
     ["a publishable key of the other mode", { publishable_key: "pk_live_123" }],
     ["an unknown mode", { mode: "prod" }],
+    ["neither an embeddable page nor a hosted url", { embed: false, url: null }],
   ])("rejects a response with %s", async (_label, patch) => {
     respond(200, { ...OK, ...patch });
     await expect(startOnramp(opts)).rejects.toThrow("malformed");
   });
 
-  it("accepts a session without a hosted url", async () => {
+  it("accepts an embeddable session without a hosted url", async () => {
     respond(200, { ...OK, url: null });
-    await expect(startOnramp(opts)).resolves.toMatchObject({ url: null });
+    await expect(startOnramp(opts)).resolves.toMatchObject({ embed: true, url: null });
+  });
+
+  it("treats a missing embed flag as not embeddable", async () => {
+    respond(200, { ...OK, embed: undefined });
+    await expect(startOnramp(opts)).resolves.toMatchObject({ embed: false });
   });
 });
