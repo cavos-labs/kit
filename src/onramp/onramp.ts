@@ -10,6 +10,11 @@
  *
  * Stellar: the account needs a USDC trustline before it can receive. Call
  * `CavosStellar.addTrustline(USDC_STELLAR[network])` first.
+ *
+ * `openOnramp` loads Stripe.js into the app's own page, because Stripe renders
+ * its widget nowhere else. Stripe publishes no integrity hashes for it, so the
+ * page trusts Stripe's CDN for as long as the script is there. It is loaded on
+ * the first `openOnramp` call, never before.
  */
 
 export type OnrampNetwork = "solana-mainnet" | "solana-devnet" | "stellar-mainnet" | "stellar-testnet";
@@ -47,13 +52,16 @@ export interface StartOnrampOptions {
   authToken: () => string | null | Promise<string | null>;
 }
 
+const STATUSES = [
+  "initialized",
+  "requires_payment",
+  "fulfillment_processing",
+  "fulfillment_complete",
+  "rejected",
+] as const;
+
 /** Stripe's states for a purchase. */
-export type OnrampStatus =
-  | "initialized"
-  | "requires_payment"
-  | "fulfillment_processing"
-  | "fulfillment_complete"
-  | "rejected";
+export type OnrampStatus = (typeof STATUSES)[number];
 
 export interface OnrampSession {
   /** Cavos id of this purchase; webhook events carry it as `onramp_id`. */
@@ -72,8 +80,35 @@ export interface OnrampSession {
   url: string | null;
 }
 
-const CLIENT_SECRET = /^cos_[A-Za-z0-9]+_secret_[A-Za-z0-9]+$/;
+// The client secret is Stripe's to format: it only has to be one opaque token.
+const CLIENT_SECRET = /^\S+$/;
 const PUBLISHABLE_KEY = /^pk_(test|live)_[A-Za-z0-9]+$/;
+const STRIPE_HOST = /(^|\.)(link\.com|stripe\.com)$/;
+
+/** The status each reason arrives with; any other pairing is an ordinary failure. */
+const UNAVAILABLE_STATUS: Record<OnrampUnavailableReason, number> = {
+  onramp_disabled: 403,
+  no_wallet: 404,
+  onramp_unavailable: 422,
+  onramp_network_unavailable: 422,
+};
+
+function unavailableReason(status: number, error: unknown): OnrampUnavailableReason | null {
+  const reasons = Object.keys(UNAVAILABLE_STATUS) as OnrampUnavailableReason[];
+  return reasons.find((reason) => reason === error && UNAVAILABLE_STATUS[reason] === status) ?? null;
+}
+
+/** The hosted page is shown to the user as Stripe's, so it must be Stripe's. */
+function isStripeHostedUrl(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  return url.protocol === "https:" && !url.username && !url.password && STRIPE_HOST.test(url.hostname);
+}
 
 /** Mint an onramp session for the signed-in user. */
 export async function startOnramp(opts: StartOnrampOptions): Promise<OnrampSession> {
@@ -89,52 +124,37 @@ export async function startOnramp(opts: StartOnrampOptions): Promise<OnrampSessi
       network: opts.network,
     }),
   });
-  const data = (await res.json().catch(() => ({}))) as {
-    error?: string;
-    onramp_id?: string;
-    mode?: string;
-    client_secret?: string;
-    publishable_key?: string;
-    embed?: boolean;
-    url?: string | null;
-  };
+  const body: unknown = await res.json().catch(() => null);
+  const data: Record<string, unknown> = body !== null && typeof body === "object" ? { ...body } : {};
 
   if (!res.ok) {
-    if (res.status === 403 && data.error === "onramp_disabled") throw new OnrampUnavailableError("onramp_disabled");
-    if (res.status === 404) throw new OnrampUnavailableError("no_wallet");
-    if (res.status === 422 && data.error === "onramp_network_unavailable") {
-      throw new OnrampUnavailableError("onramp_network_unavailable");
-    }
-    if (res.status === 422) throw new OnrampUnavailableError("onramp_unavailable");
-    throw new Error(`kit/onramp: session failed: ${res.status}${data.error ? ` ${data.error}` : ""}`);
+    const reason = unavailableReason(res.status, data.error);
+    if (reason) throw new OnrampUnavailableError(reason);
+    const code = typeof data.error === "string" ? ` ${data.error}` : "";
+    throw new Error(`kit/onramp: session failed: ${res.status}${code}`);
   }
+
+  const { onramp_id: onrampId, client_secret: clientSecret, publishable_key: publishableKey } = data;
   const mode = data.mode === "live" || data.mode === "test" ? data.mode : null;
+  const embed = data.embed === true;
+  const url = data.url ?? null;
   if (
-    !data.onramp_id ||
+    typeof onrampId !== "string" ||
+    !onrampId ||
     !mode ||
-    !CLIENT_SECRET.test(data.client_secret ?? "") ||
-    !PUBLISHABLE_KEY.test(data.publishable_key ?? "") ||
-    !data.publishable_key!.startsWith(`pk_${mode}_`) ||
-    (data.url != null && !data.url.startsWith("https://")) ||
-    (!data.embed && !data.url)
+    typeof clientSecret !== "string" ||
+    !CLIENT_SECRET.test(clientSecret) ||
+    typeof publishableKey !== "string" ||
+    !PUBLISHABLE_KEY.test(publishableKey) ||
+    !publishableKey.startsWith(`pk_${mode}_`) ||
+    (url !== null && !isStripeHostedUrl(url)) ||
+    (!embed && url === null)
   ) {
     throw new Error("kit/onramp: malformed session response");
   }
-  return {
-    onrampId: data.onramp_id,
-    mode,
-    clientSecret: data.client_secret!,
-    publishableKey: data.publishable_key!,
-    embed: data.embed === true,
-    url: data.url ?? null,
-  };
+  return { onrampId, mode, clientSecret, publishableKey, embed, url };
 }
 
-/**
- * Browser helper: open Stripe's onramp in a new tab. Call it straight from a
- * click handler. The tab opens before the network request so popup blockers
- * allow it, and is closed again if the session cannot be created.
- */
 export interface OpenOnrampOptions extends StartOnrampOptions {
   /** Theme of the modal and of Stripe's widget. Defaults to "light". */
   theme?: "light" | "dark";
@@ -168,19 +188,16 @@ type StripeOnrampConstructor = (publishableKey: string) => {
   createSession(options: { clientSecret: string; appearance?: { theme: "light" | "dark" } }): StripeOnrampWidget;
 };
 
-const STATUSES: readonly string[] = [
-  "initialized",
-  "requires_payment",
-  "fulfillment_processing",
-  "fulfillment_complete",
-  "rejected",
-];
+let active: Promise<OnrampResult> | null = null;
 
 /**
  * Browser: buy in a Cavos modal over the current page; the user never leaves
  * the app. Resolves when the user closes the modal, with the last status Stripe
  * reported; the webhook is the record of what was delivered. Rejects (and
  * closes the modal) when the session cannot be started.
+ *
+ * One purchase at a time: a call made while the modal is open returns the
+ * promise of the open one, and its own options are ignored.
  *
  * Stripe renders its widget only at the top level of allowlisted domains, so
  * the widget is mounted straight into the page. The page's CSP must allow
@@ -189,6 +206,14 @@ const STATUSES: readonly string[] = [
  * page in a window instead.
  */
 export function openOnramp(opts: OpenOnrampOptions): Promise<OnrampResult> {
+  active ??= runOnramp(opts).finally(() => {
+    active = null;
+  });
+  return active;
+}
+
+async function runOnramp(opts: OpenOnrampOptions): Promise<OnrampResult> {
+  if (typeof document === "undefined") throw new Error("kit/onramp: openOnramp needs a browser");
   const theme = opts.theme === "dark" ? "dark" : "light";
   const modal = mountModal(theme);
 
@@ -207,9 +232,11 @@ export function openOnramp(opts: OpenOnrampOptions): Promise<OnrampResult> {
     modal.onClose(() => (session ? finish() : finish(new OnrampClosedError())));
 
     const report = (next: unknown) => {
-      if (typeof next !== "string" || !STATUSES.includes(next)) return;
-      status = next as OnrampStatus;
-      opts.onStatus?.(status);
+      if (done) return;
+      const known = STATUSES.find((candidate) => candidate === next);
+      if (!known) return;
+      status = known;
+      opts.onStatus?.(known);
     };
 
     startOnramp(opts)
@@ -234,19 +261,47 @@ export function openOnramp(opts: OpenOnrampOptions): Promise<OnrampResult> {
   });
 }
 
+const SCRIPT_TIMEOUT_MS = 30_000;
+const loading = new Map<string, Promise<void>>();
+
+/**
+ * Load a script once, however many callers ask. A failed load leaves nothing
+ * behind, so the next call starts again; the timeout covers a tag the page
+ * added itself that had already failed, which fires no further events.
+ */
 function loadScript(src: string, ready: () => boolean): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (ready()) return resolve();
-    const failed = () => reject(new Error(`kit/onramp: could not load ${src}`));
-    let script = document.querySelector<HTMLScriptElement>(`script[src="${src}"]`);
-    if (!script) {
-      script = document.createElement("script");
+  if (ready()) return Promise.resolve();
+  const pending = loading.get(src);
+  if (pending) return pending;
+
+  const load = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(`script[src="${src}"]`);
+    const script = existing ?? document.createElement("script");
+
+    const settle = (loaded: boolean) => {
+      clearTimeout(timer);
+      script.removeEventListener("load", onLoad);
+      script.removeEventListener("error", onError);
+      if (loaded) return resolve();
+      if (!existing) script.remove();
+      reject(new Error(`kit/onramp: could not load ${src}`));
+    };
+    const onLoad = () => settle(ready());
+    const onError = () => settle(false);
+    const timer = setTimeout(onError, SCRIPT_TIMEOUT_MS);
+    script.addEventListener("load", onLoad);
+    script.addEventListener("error", onError);
+
+    if (!existing) {
       script.src = src;
+      script.async = true;
       document.head.append(script);
     }
-    script.addEventListener("load", () => (ready() ? resolve() : failed()), { once: true });
-    script.addEventListener("error", failed, { once: true });
+  }).finally(() => {
+    loading.delete(src);
   });
+  loading.set(src, load);
+  return load;
 }
 
 async function loadStripeOnramp(): Promise<StripeOnrampConstructor> {
@@ -265,6 +320,7 @@ interface Modal {
   destroy(): void;
 }
 
+const FOCUSABLE = 'button, [href], input, select, textarea, iframe, [tabindex]:not([tabindex="-1"])';
 const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
 
 function mountModal(theme: "light" | "dark"): Modal {
@@ -348,6 +404,29 @@ function mountModal(theme: "light" | "dark"): Modal {
   } as Partial<CSSStyleDeclaration>);
   status.textContent = "Loading…";
 
+  // Stripe's widget is a cross-origin frame, so Tab cannot be intercepted while
+  // focus is inside it. A focusable guard on each side of the card catches focus
+  // as it leaves and sends it back in at the other end.
+  const focusGuard = (onFocus: () => void) => {
+    const guard = doc.createElement("div");
+    guard.tabIndex = 0;
+    guard.setAttribute("aria-hidden", "true");
+    Object.assign(guard.style, {
+      position: "fixed",
+      width: "1px",
+      height: "1px",
+      opacity: "0",
+      outline: "none",
+      pointerEvents: "none",
+    } as Partial<CSSStyleDeclaration>);
+    guard.addEventListener("focus", onFocus);
+    return guard;
+  };
+  const focusLast = () => {
+    const focusable = card.querySelectorAll<HTMLElement>(FOCUSABLE);
+    (focusable[focusable.length - 1] ?? close).focus();
+  };
+
   const requestClose = () => closeListener?.();
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "Escape") requestClose();
@@ -357,7 +436,7 @@ function mountModal(theme: "light" | "dark"): Modal {
 
   header.append(close);
   card.append(header, body, status);
-  overlay.append(card);
+  overlay.append(focusGuard(focusLast), card, focusGuard(() => close.focus()));
   doc.body.append(overlay);
   doc.body.style.overflow = "hidden";
   close.focus();

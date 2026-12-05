@@ -72,17 +72,39 @@ describe("startOnramp", () => {
     expect(failure.reason).toBe(reason);
   });
 
-  it("surfaces other failures as plain errors", async () => {
-    respond(502, { error: "onramp_unavailable" });
+  it.each([
+    [502, { error: "onramp_unavailable" }],
+    [404, { error: "Resource not found" }],
+    [404, null],
+    [422, { error: "validation_failed" }],
+    [403, { error: "no_wallet" }],
+  ])("surfaces %i %j as a plain error", async (status, body) => {
+    respond(status, body);
     const failure = await startOnramp(opts).catch((e) => e);
     expect(failure).not.toBeInstanceOf(OnrampUnavailableError);
-    expect(failure.message).toContain("502");
+    expect(failure.message).toContain(String(status));
   });
 
+  it.each(["https://crypto.link.com?session_hash=x", "https://crypto.onramp.stripe.com/s/x"])(
+    "accepts the hosted url %s",
+    async (url) => {
+      respond(200, { ...OK, url });
+      await expect(startOnramp(opts)).resolves.toMatchObject({ url });
+    },
+  );
+
   it.each([
+    ["a url that is not a url", { url: "crypto.link.com" }],
     ["a non-https url", { url: "javascript:alert(1)" }],
+    ["an http url", { url: "http://crypto.link.com?session_hash=x" }],
+    ["a url off Stripe's domains", { url: "https://crypto.link.com.evil.example/?session_hash=x" }],
+    ["a url that only names Stripe in its credentials", { url: "https://crypto.link.com@evil.example/" }],
+    ["a url with credentials", { url: "https://user:pass@crypto.link.com/" }],
+    ["no onramp id", { onramp_id: "" }],
     ["no client secret", { client_secret: undefined }],
-    ["a malformed client secret", { client_secret: "cos_1\"><script>" }],
+    ["an empty client secret", { client_secret: "" }],
+    ["a client secret that is not one token", { client_secret: "cos_1 secret" }],
+    ["a client secret that is not a string", { client_secret: 7 }],
     ["a secret key in place of the publishable key", { publishable_key: "sk_test_123" }],
     ["a publishable key of the other mode", { publishable_key: "pk_live_123" }],
     ["an unknown mode", { mode: "prod" }],
