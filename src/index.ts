@@ -156,3 +156,7 @@ export {
 export { VaultClient } from "./vault/VaultClient";
 export { SIGN_IN_REQUIRED, isSignInRequired } from "./vault/protocol";
 export type { ConsentAction, ConsentProof } from "./account/consent";
+
+// Card deposits of USDC through Stripe's hosted crypto onramp (Solana, Stellar).
+export { startOnramp, openOnramp, OnrampUnavailableError, USDC_STELLAR } from "./onramp/onramp";
+export type { OnrampNetwork, OnrampSession, OnrampUnavailableReason, StartOnrampOptions } from "./onramp/onramp";
