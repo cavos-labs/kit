@@ -12,6 +12,14 @@ function respond(status: number, body: unknown) {
   return fetchMock;
 }
 
+const OK = {
+  onramp_id: "o1",
+  mode: "test",
+  client_secret: "cos_1Abc_secret_Xyz",
+  publishable_key: "pk_test_123",
+  url: "https://crypto.link.com?session_hash=x",
+};
+
 const opts = {
   baseUrl: "https://cavos.xyz",
   appId: "app-1",
@@ -26,9 +34,12 @@ afterEach(() => {
 
 describe("startOnramp", () => {
   it("posts the app, environment and network with the login token", async () => {
-    const fetchMock = respond(200, { onramp_id: "o1", url: "https://crypto.link.com?session_hash=x" });
+    const fetchMock = respond(200, OK);
     await expect(startOnramp(opts)).resolves.toEqual({
       onrampId: "o1",
+      mode: "test",
+      clientSecret: "cos_1Abc_secret_Xyz",
+      publishableKey: "pk_test_123",
       url: "https://crypto.link.com?session_hash=x",
     });
     const [url, init] = fetchMock.mock.calls[0] as unknown as [URL, RequestInit];
@@ -66,8 +77,20 @@ describe("startOnramp", () => {
     expect(failure.message).toContain("502");
   });
 
-  it("rejects a response without an https url", async () => {
-    respond(200, { onramp_id: "o1", url: "javascript:alert(1)" });
+  it.each([
+    ["a non-https url", { url: "javascript:alert(1)" }],
+    ["no client secret", { client_secret: undefined }],
+    ["a malformed client secret", { client_secret: "cos_1\"><script>" }],
+    ["a secret key in place of the publishable key", { publishable_key: "sk_test_123" }],
+    ["a publishable key of the other mode", { publishable_key: "pk_live_123" }],
+    ["an unknown mode", { mode: "prod" }],
+  ])("rejects a response with %s", async (_label, patch) => {
+    respond(200, { ...OK, ...patch });
     await expect(startOnramp(opts)).rejects.toThrow("malformed");
+  });
+
+  it("accepts a session without a hosted url", async () => {
+    respond(200, { ...OK, url: null });
+    await expect(startOnramp(opts)).resolves.toMatchObject({ url: null });
   });
 });
