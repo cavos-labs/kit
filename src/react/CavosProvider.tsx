@@ -345,9 +345,8 @@ export interface CavosContextValue {
   /**
    * Buy USDC with a card into the signed-in user's wallet on `network`, through
    * Stripe's onramp in a Cavos modal over the app. Resolves when the user closes
-   * it, with the last status Stripe reported. The app's environment picks the
-   * mode: development uses Stripe's sandbox and devnet/testnet, production real
-   * money and mainnets. Throws `OnrampUnavailableError` when the option should
+   * it, with the last status Stripe reported. On devnet/testnet it runs on
+   * Stripe's sandbox; on mainnet it moves real money. Throws `OnrampUnavailableError` when the option should
    * be hidden. Stellar accounts need a USDC trustline first (`USDC_STELLAR`).
    * Needs an `appId`.
    */

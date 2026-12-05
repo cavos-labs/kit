@@ -4,9 +4,9 @@
  * record: it runs KYC and payment, and the buyer pays its fees.
  *
  * The backend mints the session for the wallet it has on record for this user
- * and network, so the destination cannot be changed from the client. The app's
- * environment picks Stripe's mode: development runs on Stripe's sandbox
- * (devnet/testnet), production moves real money (mainnets).
+ * and network, so the destination cannot be changed from the client. The
+ * network picks Stripe's mode: devnet/testnet run on Stripe's sandbox, mainnets
+ * move real money.
  *
  * Stellar: the account needs a USDC trustline before it can receive. Call
  * `CavosStellar.addTrustline(USDC_STELLAR[network])` first.
@@ -25,7 +25,7 @@ export type OnrampUnavailableReason =
   | "onramp_disabled"
   /** Stripe cannot serve this customer, e.g. their country. Hide the option. */
   | "onramp_unavailable"
-  /** This deployment serves the other mode (live keys serve mainnets only). */
+  /** Card deposits are not offered on this network. */
   | "onramp_network_unavailable"
   /** The user has no wallet registered on this network. */
   | "no_wallet";
