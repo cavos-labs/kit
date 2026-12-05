@@ -38,6 +38,8 @@ import { VaultClient, vaultLoginHost } from '../vault/VaultClient';
 import { isSignInRequired } from '../vault/protocol';
 import { zeroize } from '../secret/dek';
 import { readLocalDek } from '../secret/localDek';
+import { openOnramp as openStripeOnramp } from '../onramp/onramp';
+import type { OnrampNetwork, OnrampSession } from '../onramp/onramp';
 import { addPasskey } from '../secret/PasskeyDekPort';
 import { HttpPasskeyWrapStore } from '../registry/PasskeyWrapStore';
 import { CavosAuthModal } from './CavosAuthModal';
@@ -340,6 +342,13 @@ export interface CavosContextValue {
    * the user signs in. Needs this device to hold the wallet key.
    */
   enableEnclaveRecovery: () => Promise<void>;
+  /**
+   * Buy USDC with a card into the signed-in user's wallet on `network`, through
+   * Stripe's hosted onramp in a new tab. Call it straight from a click handler.
+   * Throws `OnrampUnavailableError` when the option should be hidden. Stellar
+   * accounts need a USDC trustline first (`USDC_STELLAR`). Needs an `appId`.
+   */
+  openOnramp: (network: OnrampNetwork) => Promise<OnrampSession>;
   logout: () => void;
 }
 
@@ -1397,6 +1406,26 @@ export function CavosProvider({
   const disableEnclaveRecovery = useCallback(() => setEnclaveRecovery(false), [setEnclaveRecovery]);
   const enableEnclaveRecovery = useCallback(() => setEnclaveRecovery(true), [setEnclaveRecovery]);
 
+  const openOnramp = useCallback(
+    (network: OnrampNetwork) => {
+      const cfg = configRef.current;
+      if (!session) return Promise.reject(new Error('Not logged in'));
+      if (!cfg.appId) return Promise.reject(new Error('kit: the onramp requires an appId'));
+      // The tab must open inside the click, so the token refresh happens after it.
+      return openStripeOnramp({
+        baseUrl: cfg.authBackendUrl ?? 'https://cavos.xyz',
+        appId: cfg.appId,
+        ...(cfg.environment ? { environment: cfg.environment } : {}),
+        network,
+        authToken: async () => {
+          await refreshHostToken();
+          return walletAuth.getAuthToken?.() ?? null;
+        },
+      });
+    },
+    [session, walletAuth, refreshHostToken],
+  );
+
   const value: CavosContextValue = {
     openModal,
     closeModal,
@@ -1432,6 +1461,7 @@ export function CavosProvider({
     deleteAccount,
     disableEnclaveRecovery,
     enableEnclaveRecovery,
+    openOnramp,
     logout,
   };
 

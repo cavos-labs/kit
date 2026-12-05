@@ -41,8 +41,8 @@ export interface StartOnrampOptions {
   appId: string;
   environment?: "development" | "production";
   network: OnrampNetwork;
-  /** The login id_token, as for the wallet registry. */
-  authToken: () => string | null;
+  /** The login id_token, as for the wallet registry. May refresh it first. */
+  authToken: () => string | null | Promise<string | null>;
 }
 
 export interface OnrampSession {
@@ -54,7 +54,7 @@ export interface OnrampSession {
 
 /** Mint an onramp session for the signed-in user. */
 export async function startOnramp(opts: StartOnrampOptions): Promise<OnrampSession> {
-  const token = opts.authToken();
+  const token = await opts.authToken();
   if (!token) throw new Error("kit/onramp: no login token");
 
   const res = await fetch(new URL("/api/onramp/session", opts.baseUrl), {
