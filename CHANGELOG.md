@@ -16,10 +16,17 @@ Needs the backend with `/api/onramp/session` (cavos-labs/cavos#405).
   to add yours; until then the modal opens Stripe's page in a pop-up window.
   Your CSP must allow scripts and frames from `https://js.stripe.com` and
   `https://crypto-js.stripe.com`.
+- **`openOnramp` loads Stripe.js into your page**, on the first call and not
+  before. Stripe publishes no integrity hashes for it, so the page trusts
+  Stripe's CDN from then on.
+- One purchase at a time: `openOnramp` called while the modal is open returns
+  the promise of the open one.
 - `OnrampUnavailableError.reason` (`onramp_disabled`, `onramp_unavailable`,
   `onramp_network_unavailable`, `no_wallet`) tells you to hide the option;
   `OnrampClosedError` means the user closed the modal before starting.
 - Stellar accounts need a USDC trustline first: `USDC_STELLAR[network]`.
+- **The sign-in modal no longer zooms the page on iOS** when a field is tapped:
+  the email and recovery phrase fields are 16px.
 
 ## 0.7.0
 
