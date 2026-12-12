@@ -8,10 +8,17 @@ export interface NativeConnectOptions extends ConnectOptions {
   minimumKeySecurity?: MinimumKeySecurity;
 }
 
+/** This device's ECDH key for the account of `keyId` (`<userId>:<appSalt>`); it unwraps the account key on every chain. */
+export function nativeDeviceUnwrapKey(
+  keyId: string,
+  minimumKeySecurity: MinimumKeySecurity = "os-protected",
+): Promise<NativeDeviceUnwrapKey> {
+  return NativeDeviceUnwrapKey.loadOrCreate({ keyId: `${keyId}:stellar-unwrap`, minimumKeySecurity });
+}
+
 function nativeFactories(minimumKeySecurity: MinimumKeySecurity = "os-protected") {
   return {
-    createStellarDeviceKey: (keyId: string) =>
-      NativeDeviceUnwrapKey.loadOrCreate({ keyId: `${keyId}:stellar-unwrap`, minimumKeySecurity }),
+    createStellarDeviceKey: (keyId: string) => nativeDeviceUnwrapKey(keyId, minimumKeySecurity),
   };
 }
 
