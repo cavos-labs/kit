@@ -8,6 +8,7 @@ import {
   type SocialRecoveryCredential,
 } from "../recovery/SocialRecoveryCredential";
 import type { AttestationPolicy } from "../recovery/SocialRecoveryClient";
+import { normalizeEmail } from "./emailCode";
 import { enclavePost, enclaveReleaseOf } from "./enclaveLogin";
 import { createLoginHost, type LoginHost, type LoginStart } from "./LoginHost";
 import { assertLoginBinding, LOGIN_NOT_STARTED, requiresLoginBinding } from "./loginBinding";
@@ -555,10 +556,6 @@ function isTelegramAuthorizeUrl(url: unknown, challenge: string, expectedNonce: 
   } catch {
     return false;
   }
-}
-
-function normalizeEmail(email: string): string {
-  return email.trim().toLowerCase();
 }
 
 function extractCallbackCode(input: string): string | null {

@@ -8,3 +8,8 @@ export const EMAIL_CODE_LENGTH = 9;
 export function normalizeEmailCode(raw: string): string {
   return raw.toLowerCase().replace(/[\s-]/g, "");
 }
+
+/** An email address as sign-in compares it. */
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}

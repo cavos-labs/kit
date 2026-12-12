@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.7.1
+
+React Native, for Starknet in a production Expo app (SDK 58, React Native
+0.88, New Architecture). No backend change needed. Redeploying the vault is
+optional: its script changes only by refactors.
+
+- **`CavosClient` (`@cavos/kit/react-native`): Cavos without UI.** `restore()`,
+  `signIn("google" | "apple")`, `sendEmailCode(email)` and
+  `verifyEmailCode(email, code)`, `signOut()`, `deleteAccount()`. Google and
+  Apple sign in through the system browser on the Cavos page, so a user has
+  the same account on the web and in the app. Register the app's redirect URI
+  (for example `myapp://cavos`) in the dashboard.
+- **The account key is kept across launches on React Native.** It was kept in
+  IndexedDB, which React Native does not have, so every launch needed a
+  recovery. It is now stored natively, as ciphertext only the device's hardware
+  key opens. `Cavos.connect` takes a `wrapStore` for other runtimes.
+- **Email sign-in on React Native**, through the recovery enclave.
+- **Recovery by sign-in works on Hermes.** The kit adds the WebCrypto calls the
+  enclave channel and the release check need, when the runtime has none.
+  The app installs `react-native-get-random-values` (a peer dependency); the
+  kit imports it.
+- **Fixed: opening an existing account on a new device failed** with
+  `auth_credential_replayed`. The device sealed the wallet it had just
+  recovered a second time with the same login, which Cavos refuses.
+- `@expo/config-plugins` is now a peer dependency: the plugin uses your app's
+  version instead of installing version 57.
+
 ## 0.7.0
 
 Breaking. Needs the backend that returns `identity` from `/api/vault/policy`.

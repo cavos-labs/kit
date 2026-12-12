@@ -1,5 +1,6 @@
 import "react-native-get-random-values";
 import { Buffer } from "buffer";
+import { installSubtle } from "./subtle";
 
 // The `buffer` npm polyfill (feross/buffer) does NOT override `subarray`, so it
 // inherits Uint8Array.prototype.subarray, which returns a plain Uint8Array —
@@ -25,3 +26,5 @@ if (!bufferProto.__cavosSubarrayPatched) {
 
 const runtime = globalThis as typeof globalThis & { Buffer?: typeof Buffer };
 runtime.Buffer ??= Buffer;
+
+if (runtime.crypto) installSubtle(runtime.crypto as { subtle?: SubtleCrypto });

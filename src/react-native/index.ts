@@ -1,6 +1,8 @@
 import "./runtime";
 
 export { Cavos, deleteDeviceKeys } from "./CavosNative";
+export { CavosClient } from "./CavosClient";
+export type { CavosClientConfig } from "./CavosClient";
 export type { NativeConnectOptions } from "./CavosNative";
 export { CavosProvider, useCavos } from "./CavosProvider";
 export type { CavosConfig, CavosModalConfig, CavosContextValue, WalletStatus } from "./CavosProvider";

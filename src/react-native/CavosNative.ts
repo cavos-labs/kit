@@ -2,15 +2,23 @@ import { Cavos as CoreCavos, type CavosWallet, type ConnectOptions } from "../Ca
 import type { CavosSolana, RecoverSolanaOptions } from "../chains/solana/CavosSolana";
 import { NativeDeviceUnwrapKey, type MinimumKeySecurity } from "./NativeDeviceUnwrapKey";
 import { nativeModule } from "./NativeModule";
+import { nativeWrapStore } from "./NativeWrapStore";
 
 export interface NativeConnectOptions extends ConnectOptions {
   minimumKeySecurity?: MinimumKeySecurity;
 }
 
+/** This device's ECDH key for the account of `keyId` (`<userId>:<appSalt>`); it unwraps the account key on every chain. */
+export function nativeDeviceUnwrapKey(
+  keyId: string,
+  minimumKeySecurity: MinimumKeySecurity = "os-protected",
+): Promise<NativeDeviceUnwrapKey> {
+  return NativeDeviceUnwrapKey.loadOrCreate({ keyId: `${keyId}:stellar-unwrap`, minimumKeySecurity });
+}
+
 function nativeFactories(minimumKeySecurity: MinimumKeySecurity = "os-protected") {
   return {
-    createStellarDeviceKey: (keyId: string) =>
-      NativeDeviceUnwrapKey.loadOrCreate({ keyId: `${keyId}:stellar-unwrap`, minimumKeySecurity }),
+    createStellarDeviceKey: (keyId: string) => nativeDeviceUnwrapKey(keyId, minimumKeySecurity),
   };
 }
 
@@ -21,6 +29,7 @@ export const Cavos = {
     return CoreCavos.connect({
       ...opts,
       createStellarDeviceKey: opts.createStellarDeviceKey ?? factories.createStellarDeviceKey,
+      wrapStore: opts.wrapStore ?? nativeWrapStore(),
     });
   },
 

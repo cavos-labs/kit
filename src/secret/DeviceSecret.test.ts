@@ -74,6 +74,28 @@ class MemoryEnclave implements EnclaveDekPort {
   }
 }
 
+/** The backend's rule: one recovery session per credential and wallet (`auth_credential_replayed`). */
+class OneSessionPerWallet implements EnclaveDekPort {
+  readonly sessions: string[] = [];
+  constructor(private readonly inner: MemoryEnclave) {}
+  private open(credential: SocialRecoveryCredential, address: string) {
+    const session = `${credential.tokenFingerprint}:${address}`;
+    if (this.sessions.includes(session)) throw new Error("409 auth_credential_replayed");
+    this.sessions.push(session);
+  }
+  lookupDek() {
+    return this.inner.lookupDek();
+  }
+  async enrollDek(params: { address: string; dek: MasterDEK; credential: SocialRecoveryCredential }) {
+    this.open(params.credential, params.address);
+    return this.inner.enrollDek(params);
+  }
+  async wrapDekToFactor(params: { address: string; recipientSec1: Uint8Array; credential: SocialRecoveryCredential }) {
+    this.open(params.credential, params.address);
+    return this.inner.wrapDekToFactor(params);
+  }
+}
+
 const salt = parseAppSalt("app-salt");
 const chains = ["solana", "stellar"] as const;
 
@@ -183,6 +205,33 @@ describe("ensureEnclave", () => {
       credential,
     });
     expect(lost.addresses).toEqual(first.addresses);
+  });
+
+  it("a new device opens a sealed account with one session per wallet", async () => {
+    const enclave = new MemoryEnclave();
+    const first = await ensureEnclave({
+      userId: "user-new-phone",
+      appSalt: salt,
+      chains,
+      factor: factor(LocalDeviceUnwrapKey.generate()),
+      recovery: new OneSessionPerWallet(enclave),
+      registry: new MemoryIndex(),
+      store: new MemoryStore(),
+      credential,
+    });
+    const recovery = new OneSessionPerWallet(enclave);
+    const phone = await ensureEnclave({
+      userId: "user-new-phone",
+      appSalt: salt,
+      chains,
+      factor: factor(LocalDeviceUnwrapKey.generate()),
+      recovery,
+      registry: new MemoryIndex(),
+      store: new MemoryStore(),
+      credential: { ...credential, tokenFingerprint: "fresh-login" },
+    });
+    expect(phone.addresses).toEqual(first.addresses);
+    expect(recovery.sessions).toEqual([`fresh-login:${first.addresses.solana}`]);
   });
 
   it("registry claim conflict recovers the winner address", async () => {

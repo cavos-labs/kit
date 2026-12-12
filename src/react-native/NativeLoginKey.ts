@@ -7,13 +7,10 @@ import { nativeModule } from "./NativeModule";
  * `cavos-login:<appId>`, made by the same native call as the device unwrap key,
  * so its private half never reaches JavaScript.
  *
- * `create` deletes the alias first, so every login has a fresh key. Unlike the
- * browser there is no vault and no PKCE verifier: only Google and Apple sign in
- * here. Its `deriveSharedSecret` is the x coordinate the enclave channel needs,
- * but the channel also needs WebCrypto HKDF and AES-GCM, which React Native
- * does not provide. Enclave sign-in and enclave recovery therefore stay
- * unavailable on React Native until it does; this key only keeps the login
- * `nonce` correct for the enclave that will check it.
+ * `create` deletes the alias first, so every login has a fresh key. The hash
+ * of its public key is the login `nonce`, and it is the client key of the
+ * enclave jobs of that login: email sign-in and social recovery. There is no
+ * PKCE verifier, so GitHub and Telegram do not sign in here.
  */
 export class NativeLoginKey implements ChannelClientKey {
   private constructor(
