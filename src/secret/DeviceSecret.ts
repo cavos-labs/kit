@@ -225,8 +225,10 @@ async function runEnsure(input: EnclaveEnsureInput): Promise<ReadySecret> {
     dek = await factor.unwrap(wrap);
     await claimAll(registry, userId, chains, dek, appSalt);
     if (sealThisChain) {
+      // The record just opened is this chain's when the addresses match, and
+      // a second session for that wallet would be refused as a replay.
       const local = nativeAddress(dek, primary, appSalt);
-      await recovery.enrollDek({ address: local, credential, dek });
+      if (local !== target) await recovery.enrollDek({ address: local, credential, dek });
     }
     return finish(store, userId, wrap, dek, chains, appSalt);
   }
