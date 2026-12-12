@@ -1,5 +1,5 @@
 import { DEFAULT_SOCIAL_RECOVERY_ATTESTATION } from "../recovery/attestationDefaults";
-import { fetchEnclaveRelease, runEnclaveJob, verifiedChannelKey } from "../recovery/enclaveChannel";
+import { fetchEnclaveRelease, runEnclaveJob, verifiedChannelKey, type ChannelClientKey } from "../recovery/enclaveChannel";
 import type { AttestationPolicy } from "../recovery/SocialRecoveryClient";
 import {
   ENCLAVE_EMAIL_ISSUER,
@@ -7,7 +7,15 @@ import {
   ENCLAVE_TELEGRAM_ISSUER,
 } from "../recovery/SocialRecoveryCredential";
 import { normalizeEmailCode } from "./emailCode";
-import type { WebCryptoLoginKey } from "./loginKey";
+
+/**
+ * The key of the login in progress. GitHub and Telegram also need its PKCE
+ * verifier; email needs only the key.
+ */
+export type EnclaveLoginKey = ChannelClientKey & {
+  readonly codeVerifier?: string;
+  readonly enclaveRelease?: number;
+};
 
 /** What the enclave is asked to verify. The login key and PKCE verifier come from the login that is in progress. */
 export type LoginVerifyRequest =
@@ -91,7 +99,7 @@ export async function enclavePost(backendUrl: string, path: string, body: unknow
  */
 export async function runEnclaveLogin(
   opts: EnclaveLoginOptions,
-  key: WebCryptoLoginKey,
+  key: EnclaveLoginKey,
   request: LoginVerifyRequest,
 ): Promise<string> {
   const verifier = VERIFIERS[request.provider];
@@ -107,6 +115,9 @@ export async function runEnclaveLogin(
     opts.attestation ?? DEFAULT_SOCIAL_RECOVERY_ATTESTATION,
     (pcr0Hex) => fetchEnclaveRelease(`${opts.backendUrl}/api/enclave/releases/${pcr0Hex}`),
   );
+  if (request.provider !== "email" && !key.codeVerifier) {
+    throw new Error(`kit/auth: a ${verifier.label} sign-in needs the PKCE verifier of its login`);
+  }
   const job =
     request.provider === "email"
       ? { action: "verify_email", email: request.email, code: normalizeEmailCode(request.code) }
