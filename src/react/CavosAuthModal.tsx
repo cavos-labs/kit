@@ -106,7 +106,14 @@ type Screen =
 
 // ─── Style injection ──────────────────────────────────────────────────────────
 
-const STYLE_ID = 'cavos-modal-styles-v2';
+const STYLE_ID = 'cavos-modal-styles-v3';
+
+/**
+ * iOS Safari zooms the page into any field whose text is under 16px and does
+ * not zoom back out. Every field in the modal is at least this size.
+ */
+const INPUT_FONT_SIZE = '16px';
+
 /** Which provider this browser last signed in with, for the "Recent" hint. */
 const RECENT_PROVIDER_KEY = 'cavos-kit:recent-provider';
 
@@ -204,6 +211,9 @@ function injectStyles() {
       border: 2px solid rgba(34,197,94,0.55);
       pointer-events: none;
       animation: cavos-fade 0.25s ease-out;
+    }
+    .cavos-root input, .cavos-root textarea, .cavos-root select {
+      font-size: max(${INPUT_FONT_SIZE}, 1em);
     }
     .cavos-input-inner:focus { outline:none; }
     .cavos-provider:active { transform:scale(0.99); }
@@ -1130,7 +1140,7 @@ export function CavosAuthModal({
             <form onSubmit={handleRecoverSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
               <textarea
                 className="cavos-input-inner"
-                style={{ width: '100%', padding: '12px 14px', border: inputBorder, borderRadius: `${btnRadius}px`, fontSize: '14px', color: textColor, background: inputBg, fontFamily: 'inherit', boxSizing: 'border-box', resize: 'vertical', minHeight: 72, lineHeight: 1.5 }}
+                style={{ width: '100%', padding: '12px 14px', border: inputBorder, borderRadius: `${btnRadius}px`, fontSize: INPUT_FONT_SIZE, color: textColor, background: inputBg, fontFamily: 'inherit', boxSizing: 'border-box', resize: 'vertical', minHeight: 72, lineHeight: 1.5 }}
                 placeholder="Enter your recovery phrase"
                 value={recoverCode}
                 onChange={e => setRecoverCode(e.target.value)}
@@ -1366,7 +1376,7 @@ export function CavosAuthModal({
             </p>
             {error && <div style={{ background: errBg, border: `1px solid ${errBorder}`, borderRadius: '10px', padding: '10px 14px', fontSize: '13px', color: errColor, marginBottom: '14px' }}>{error}</div>}
             <form onSubmit={handleOtpRequestSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              <input className="cavos-input-inner" style={{ width: '100%', padding: '12px 14px', border: inputBorder, borderRadius: `${btnRadius}px`, fontSize: '14px', color: textColor, background: inputBg, fontFamily: 'inherit', boxSizing: 'border-box', transition: 'border-color 0.15s' }} type="email" placeholder="your@email.com" value={email} onChange={e => setEmail(e.target.value)} required disabled={busy} autoFocus />
+              <input className="cavos-input-inner" style={{ width: '100%', padding: '12px 14px', border: inputBorder, borderRadius: `${btnRadius}px`, fontSize: INPUT_FONT_SIZE, color: textColor, background: inputBg, fontFamily: 'inherit', boxSizing: 'border-box', transition: 'border-color 0.15s' }} type="email" placeholder="your@email.com" value={email} onChange={e => setEmail(e.target.value)} required disabled={busy} autoFocus />
               <button type="submit" className="cavos-primary-btn" style={{ width: '100%', padding: '12px', marginTop: '4px', borderRadius: `${btnRadius}px`, border: 'none', background: primaryColor, color: '#fff', fontSize: '14px', fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', transition: 'opacity 0.15s, transform 0.1s', opacity: busy ? 0.65 : 1 }} disabled={busy}>
                 {busy && <Spinner size={15} color="#fff" />}
                 {busy ? 'Sending…' : 'Send code'}
