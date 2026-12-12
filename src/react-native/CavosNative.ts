@@ -2,6 +2,7 @@ import { Cavos as CoreCavos, type CavosWallet, type ConnectOptions } from "../Ca
 import type { CavosSolana, RecoverSolanaOptions } from "../chains/solana/CavosSolana";
 import { NativeDeviceUnwrapKey, type MinimumKeySecurity } from "./NativeDeviceUnwrapKey";
 import { nativeModule } from "./NativeModule";
+import { nativeWrapStore } from "./NativeWrapStore";
 
 export interface NativeConnectOptions extends ConnectOptions {
   minimumKeySecurity?: MinimumKeySecurity;
@@ -21,6 +22,7 @@ export const Cavos = {
     return CoreCavos.connect({
       ...opts,
       createStellarDeviceKey: opts.createStellarDeviceKey ?? factories.createStellarDeviceKey,
+      wrapStore: opts.wrapStore ?? nativeWrapStore(),
     });
   },
 

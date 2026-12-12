@@ -12,6 +12,7 @@ import type { Keypair as StellarKeypair } from "@stellar/stellar-sdk";
 import type { AuthProvider, Identity } from "./auth/AuthProvider";
 import type { WalletRegistry } from "./registry/WalletRegistry";
 import { deviceFactorFromUnwrapKey } from "./secret/factor";
+import type { WrapStore } from "./secret/DeviceSecret";
 import type { SocialRecoveryClient } from "./recovery/SocialRecoveryClient";
 import type { SocialRecoveryCredential } from "./recovery/SocialRecoveryCredential";
 import type { PasskeyPrfProvider } from "./signer/PasskeyProvider";
@@ -168,6 +169,13 @@ export interface ConnectOptions {
   createStellarDeviceKey?: (keyId: string) => Promise<DeviceUnwrapKey>;
 
   /**
+   * Where this device keeps the Solana and Starknet account key, wrapped to its
+   * device key. Defaults to IndexedDB in the browser; React Native passes the
+   * platform store.
+   */
+  wrapStore?: WrapStore;
+
+  /**
    * Keep the signing keys in the Cavos vault, an iframe on a Cavos origin,
    * instead of this page's storage. Needs `appId`.
    */
@@ -299,6 +307,7 @@ async function connectSingleChain(
       ...(opts.socialRecoveryCredential ? { credential: opts.socialRecoveryCredential } : {}),
       ...(opts.passkeyPrf ? { passkey: opts.passkeyPrf } : {}),
       ...(unwrapKey ? { factor: deviceFactorFromUnwrapKey(unwrapKey) } : {}),
+      ...(opts.wrapStore ? { wrapStore: opts.wrapStore } : {}),
       ...(vault ? { vault } : {}),
     });
   }
@@ -352,6 +361,7 @@ async function connectSingleChain(
     ...(opts.socialRecoveryCredential ? { credential: opts.socialRecoveryCredential } : {}),
     ...(opts.passkeyPrf ? { passkey: opts.passkeyPrf } : {}),
     ...(unwrapKey ? { factor: deviceFactorFromUnwrapKey(unwrapKey) } : {}),
+    ...(opts.wrapStore ? { wrapStore: opts.wrapStore } : {}),
     ...(vault ? { vault } : {}),
   });
 }
