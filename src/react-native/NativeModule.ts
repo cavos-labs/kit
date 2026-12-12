@@ -55,6 +55,12 @@ export interface CavosKitNativeModule {
   setStoredValue(key: string, value: string | null): Promise<void>;
   createPasskey(optionsJson: string): Promise<NativePasskeyRegistration>;
   getPasskey(optionsJson: string): Promise<NativePasskeyAssertionResult>;
+  /**
+   * Ask the device owner to authenticate with a biometric or the screen lock.
+   * "unavailable" when the device has no screen lock. iOS needs
+   * `NSFaceIDUsageDescription` in the app's Info.plist to offer Face ID.
+   */
+  authenticateUser(reason: string): Promise<"authenticated" | "cancelled" | "failed" | "unavailable">;
 
   /**
    * Native ed25519 signing — the control seed never crosses the JS bridge.

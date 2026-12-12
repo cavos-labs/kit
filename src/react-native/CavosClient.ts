@@ -4,10 +4,13 @@ import { AccountClient } from "../account/AccountClient";
 import { signConsent, type ConsentProof } from "../account/consent";
 import { DEFAULT_SOCIAL_RECOVERY_ATTESTATION } from "../recovery/attestationDefaults";
 import { SocialRecoveryClient, type AttestationPolicy } from "../recovery/SocialRecoveryClient";
+import { zeroize, type MasterDEK } from "../secret/dek";
+import { exportChainKey, type ExportedKey } from "../secret/exportKey";
 import { readLocalDek } from "../secret/localDek";
 import { Cavos, deleteDeviceKeys, nativeDeviceUnwrapKey } from "./CavosNative";
 import { NativeCavosAuth, NativeCavosAuthError } from "./NativeCavosAuth";
 import type { MinimumKeySecurity } from "./NativeDeviceUnwrapKey";
+import { nativeModule } from "./NativeModule";
 import { nativeWrapStore } from "./NativeWrapStore";
 
 export interface CavosClientConfig {
@@ -33,8 +36,8 @@ export interface CavosClientConfig {
 }
 
 /**
- * Cavos on React Native without UI: sign in, restore on launch, sign out and
- * delete the account. The wallet it returns signs and sends.
+ * Cavos on React Native without UI: sign in, restore on launch, sign out,
+ * export the key and delete the account. The wallet it returns signs and sends.
  *
  * Google and Apple sign in through the system browser on the Cavos sign-in
  * page, so a user has the same account on the web and in the app.
@@ -100,12 +103,7 @@ export class CavosClient {
     if (!this.auth.getAuthToken()) {
       throw new NativeCavosAuthError("not-authenticated", "kit/native: sign in again to delete the account");
     }
-    const account = new AccountClient({
-      baseUrl: this.backendUrl,
-      appId: this.config.appId,
-      ...(this.config.environment ? { environment: this.config.environment } : {}),
-      authToken: () => this.auth.getAuthToken(),
-    });
+    const account = this.accountClient();
     const challenge = await account.challenge("delete_account");
     await account.deleteAccount(challenge, await this.consent(session, challenge));
     const { userId } = session.identity;
@@ -113,6 +111,44 @@ export class CavosClient {
     await nativeWrapStore().clear(userId);
     await deleteDeviceKeys(this.keyId(userId));
     await this.auth.clearStoredIdentity();
+  }
+
+  /**
+   * The wallet's private key, for the user to take the account to another
+   * wallet. Call it only when the user asks, show it only to them, and never
+   * send or store it.
+   *
+   * The device owner authenticates first, with a biometric or the screen lock,
+   * and Cavos records the export, which it allows only within 10 minutes of a
+   * sign-in. Throws `not-authenticated` when the sign-in is older: sign in again.
+   */
+  async exportPrivateKey(reason = "Show your wallet's private key"): Promise<ExportedKey> {
+    const session = this.session;
+    if (!session || !this.auth.getAuthToken()) {
+      throw new NativeCavosAuthError("not-authenticated", "kit/native: sign in again to export the key");
+    }
+    const presence = await nativeModule().authenticateUser(reason);
+    if (presence === "unavailable") {
+      throw new NativeCavosAuthError("unavailable", "kit/native: set a screen lock on this device to export the key");
+    }
+    if (presence !== "authenticated") {
+      throw new NativeCavosAuthError("cancelled", "kit/native: the device owner did not confirm");
+    }
+    const account = this.accountClient();
+    const challenge = await account.challenge("export_key");
+    const dek = await this.localDek(session);
+    if (!dek) throw new Error("kit/native: this device does not hold the wallet key");
+    const kept = dek.slice() as MasterDEK;
+    try {
+      await account.recordKeyExport(challenge, signConsent(dek, session.wallet.chain, this.config.appSalt, challenge));
+    } catch (error) {
+      zeroize(kept);
+      if (error instanceof Error && error.message.includes("fresh_sign_in_required")) {
+        throw new NativeCavosAuthError("not-authenticated", "kit/native: sign in again to export the key");
+      }
+      throw error;
+    }
+    return exportChainKey(kept, session.wallet.chain, this.config.appSalt);
   }
 
   private async connect(identity: Identity, freshSignIn: boolean): Promise<CavosWallet> {
@@ -151,10 +187,15 @@ export class CavosClient {
     session: { identity: Identity; wallet: CavosWallet },
     challenge: string,
   ): Promise<ConsentProof | null> {
+    const dek = await this.localDek(session);
+    return dek ? signConsent(dek, session.wallet.chain, this.config.appSalt, challenge) : null;
+  }
+
+  /** This device's DEK of the account, or null when it holds none. */
+  private async localDek(session: { identity: Identity; wallet: CavosWallet }): Promise<MasterDEK | null> {
     const { userId } = session.identity;
-    let dek;
     try {
-      dek = await readLocalDek({
+      return await readLocalDek({
         chain: session.wallet.chain,
         userId,
         appSalt: this.config.appSalt,
@@ -165,7 +206,15 @@ export class CavosClient {
     } catch {
       return null;
     }
-    return signConsent(dek, session.wallet.chain, this.config.appSalt, challenge);
+  }
+
+  private accountClient(): AccountClient {
+    return new AccountClient({
+      baseUrl: this.backendUrl,
+      appId: this.config.appId,
+      ...(this.config.environment ? { environment: this.config.environment } : {}),
+      authToken: () => this.auth.getAuthToken(),
+    });
   }
 
   private keyId(userId: string): string {

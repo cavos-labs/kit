@@ -8,7 +8,7 @@ export interface AccountClientOptions {
   authToken: () => string | null;
 }
 
-/** `/api/end-users/me` on the Cavos backend: the end user's own recovery switch and account deletion. */
+/** `/api/end-users/me` on the Cavos backend: the end user's own recovery switch, key export and account deletion. */
 export class AccountClient {
   constructor(private readonly opts: AccountClientOptions) {}
 
@@ -29,6 +29,15 @@ export class AccountClient {
   /** `proof` is null when this device holds no key; the server then deletes only if Cavos holds no recovery for the account. */
   async deleteAccount(challenge: string, proof: ConsentProof | null): Promise<void> {
     await this.send("DELETE", "/api/end-users/me", { challenge, ...(proof ? { proof } : {}) });
+  }
+
+  /**
+   * Record that the user is about to see their private key. The server refuses
+   * unless the login is recent and the proof is signed by the wallet's key, so
+   * the key is shown only after this succeeds.
+   */
+  async recordKeyExport(challenge: string, proof: ConsentProof): Promise<void> {
+    await this.send("POST", "/api/end-users/me/key-export", { challenge, proof });
   }
 
   private async send<T>(method: "POST" | "DELETE", path: string, body: Record<string, unknown>): Promise<T> {

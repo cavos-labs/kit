@@ -1,5 +1,6 @@
 import { createLoginHost } from "../auth/LoginHost";
-import { consentAction, CONSENT_PREFIX, signConsent, type ConsentAction } from "../account/consent";
+import { AccountClient } from "../account/AccountClient";
+import { consentAction, CONSENT_PREFIX, signConsent, type ConsentAction, type ConsentProof } from "../account/consent";
 import type { ControlKey } from "../chains/stellar/WebCryptoControlKey";
 import { STARKNET_NETWORKS, type StarknetNetwork } from "../chains/starknet/constants";
 import { resolveNativeStarknet, type StarknetSpend } from "../chains/starknet/nativeConnect";
@@ -13,6 +14,7 @@ import { SocialRecoveryClient, type AttestationPolicy } from "../recovery/Social
 import { HttpWalletRegistry } from "../registry/HttpWalletRegistry";
 import type { ResolveNativeInput } from "../secret/nativeAccount";
 import { zeroize, type MasterDEK } from "../secret/dek";
+import { exportChainKey, type ExportedKey } from "../secret/exportKey";
 import { eraseLocalAccount } from "../secret/erase";
 import { readLocalDek, type LocalDekInput } from "../secret/localDek";
 import { addPasskey } from "../secret/PasskeyDekPort";
@@ -69,6 +71,13 @@ export interface VaultHandlerDeps {
   ledger: SpendLedger;
   confirm(lines: Line[], context: { network: string }): Promise<boolean>;
   consent(action: ConsentAction): Promise<boolean>;
+  showKey(key: ExportedKey): Promise<void>;
+  /** Tells Cavos the user is about to see the key. Defaults to `/api/end-users/me/key-export`. */
+  recordKeyExport?: (
+    auth: { environment?: "development" | "production"; authToken?: string | null },
+    challenge: string,
+    proof: ConsentProof,
+  ) => Promise<void>;
   passkey(user: { userId: string; userName: string }): PasskeyPrfProvider;
   passkeyWraps?: (auth: { environment?: "development" | "production"; authToken?: string | null }) => PasskeyWrapStore;
   readDek?: (input: LocalDekInput) => Promise<MasterDEK>;
@@ -110,6 +119,15 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
         ...(auth.environment ? { environment: auth.environment } : {}),
         authToken: () => auth.authToken ?? null,
       }));
+  const recordKeyExport =
+    deps.recordKeyExport ??
+    ((auth, challenge, proof) =>
+      new AccountClient({
+        baseUrl: deps.backendUrl,
+        appId: deps.appId,
+        ...(auth.environment ? { environment: auth.environment } : {}),
+        authToken: () => auth.authToken ?? null,
+      }).recordKeyExport(challenge, proof));
   const solanaNetwork = deps.solanaNetwork ?? ((blockhash: string) => solanaNetworkName(blockhash));
   // Every key, wrap and counter is filed under the app that embedded the vault,
   // so a second app on the same site cannot reach them with its own policy.
@@ -367,6 +385,8 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     },
     async consent({ userId, appSalt, challenge }) {
       const action = consentAction(challenge);
+      // Its proof would record an export the user never saw.
+      if (action === "export_key") throw new Error("kit/vault: a key export goes through exportKey");
       const chain = connectedChain(userId, appSalt);
       if (!chain) throw new Error("kit/vault: connect a wallet first");
       if (!(await deps.consent(action))) throw new Error("kit/vault: the user cancelled");
@@ -378,6 +398,22 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
         return null;
       }
       return signConsent(dek, chain, appSalt, challenge);
+    },
+    async exportKey({ userId, appSalt, challenge, environment, authToken }) {
+      if (consentAction(challenge) !== "export_key") throw new Error("kit/vault: not a key export challenge");
+      const chain = connectedChain(userId, appSalt);
+      if (!chain) throw new Error(SIGN_IN_REQUIRED);
+      if (!(await deps.consent("export_key"))) throw new Error("kit/vault: the user cancelled");
+      const { address } = accounts.get(`${chain}:${userId}:${appSalt}`)!;
+      const dek = await readDek({ chain, userId, appSalt, address, keyScope: scope });
+      const kept = dek.slice() as MasterDEK;
+      try {
+        await recordKeyExport({ environment, authToken }, challenge, signConsent(dek, chain, appSalt, challenge));
+      } catch (error) {
+        zeroize(kept);
+        throw error;
+      }
+      await deps.showKey(exportChainKey(kept, chain, appSalt));
     },
     async erase({ userId, appSalt }) {
       if (!connectedChain(userId, appSalt)) throw new Error(SIGN_IN_REQUIRED);
@@ -497,6 +533,7 @@ export function startVaultHost(opts: VaultHostOptions): void {
       ledger: idbLedger(),
       confirm: (lines, context) => modal.review(lines, context.network),
       consent: (action) => modal.consent(action),
+      showKey: (key) => modal.showKey(key),
       passkey: (user) => modal.passkey(user),
     });
     serveVault(port, handle);

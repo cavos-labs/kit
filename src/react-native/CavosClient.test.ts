@@ -3,6 +3,7 @@ import { ec, hash } from "starknet";
 import * as WebBrowser from "expo-web-browser";
 import { consentMessage } from "../account/consent";
 import { loginNonceOf } from "../auth/loginBinding";
+import { starknetAddressFromPublicKey, starkPublicKey } from "../chains/starknet/keys";
 import { generateMasterDEK } from "../secret/dek";
 import { nativeAddress, parseAppSalt } from "../secret/derive";
 import { wrapDekToSec1 } from "../secret/wrap";
@@ -25,6 +26,7 @@ const bridge = {
     else storage.set(key, value);
   }),
   deleteKeys: jest.fn(async () => undefined),
+  authenticateUser: jest.fn(async (_reason: string) => "authenticated"),
 };
 
 jest.mock("expo-modules-core", () => ({ requireNativeModule: () => bridge }), { virtual: true });
@@ -179,5 +181,84 @@ describe("CavosClient.deleteAccount", () => {
     }) as unknown as typeof fetch);
     await signedIn.deleteAccount();
     expect(bodies[1]).not.toHaveProperty("proof");
+  });
+});
+
+describe("CavosClient.exportPrivateKey", () => {
+  /** A Google sign-in in this launch, on a device that holds the account's key. */
+  async function signedInHolder() {
+    const address = deviceHoldsAccount("user-1");
+    connect.mockImplementation(async () => ({ chain: "starknet", address, status: "ready" }) as never);
+    const token = googleSignIn();
+    const signedIn = client();
+    await signedIn.signIn("google");
+    return { address, token, signedIn };
+  }
+
+  function backend(refuse = false) {
+    const requests: [string, any, string | null][] = [];
+    jest.spyOn(globalThis, "fetch").mockImplementation((async (url: URL, init: RequestInit) => {
+      const headers = init.headers as Record<string, string>;
+      requests.push([String(url), JSON.parse(String(init.body)), headers.Authorization ?? null]);
+      if (String(url).endsWith("/challenge")) return { ok: true, json: async () => ({ challenge: "v1.challenge.sig" }) };
+      if (refuse) return { ok: false, status: 403, text: async () => '{"error":"fresh_sign_in_required"}' };
+      return { ok: true, json: async () => ({ recorded: true }) };
+    }) as unknown as typeof fetch);
+    return requests;
+  }
+
+  beforeEach(() => bridge.authenticateUser.mockResolvedValue("authenticated"));
+
+  it("needs a sign-in in this launch", async () => {
+    storage.set(IDENTITY_KEY, JSON.stringify({ userId: "user-1" }));
+    deviceHoldsAccount("user-1");
+    const restored = client();
+    await restored.restore();
+    bridge.authenticateUser.mockClear();
+    await expect(restored.exportPrivateKey()).rejects.toMatchObject({ code: "not-authenticated" });
+    expect(bridge.authenticateUser).not.toHaveBeenCalled();
+  });
+
+  it("returns the key once the device owner authenticates and Cavos records the export", async () => {
+    const { address, token, signedIn } = await signedInHolder();
+    const requests = backend();
+
+    const exported = await signedIn.exportPrivateKey("Show your ETP key");
+
+    expect(bridge.authenticateUser).toHaveBeenCalledWith("Show your ETP key");
+    expect(requests.map(([url, , authorization]) => [url, authorization])).toEqual([
+      ["https://cavos.xyz/api/end-users/me/challenge", `Bearer ${token}`],
+      ["https://cavos.xyz/api/end-users/me/key-export", `Bearer ${token}`],
+    ]);
+    expect(requests[0][1].action).toBe("export_key");
+    const { challenge, proof } = requests[1][1];
+    const digest = hash.starknetKeccak(consentMessage(challenge)).toString(16).padStart(64, "0");
+    const [r, s] = proof.signature.map(BigInt);
+    expect(ec.starkCurve.verify(new ec.starkCurve.Signature(r, s), digest, proof.public_key)).toBe(true);
+
+    expect(exported).toMatchObject({ chain: "starknet", address });
+    expect(starknetAddressFromPublicKey(starkPublicKey(exported.privateKey))).toBe(address);
+  });
+
+  it("asks Cavos for nothing when the device owner cancels", async () => {
+    const { signedIn } = await signedInHolder();
+    const requests = backend();
+    bridge.authenticateUser.mockResolvedValue("cancelled");
+    await expect(signedIn.exportPrivateKey()).rejects.toMatchObject({ code: "cancelled" });
+    expect(requests).toHaveLength(0);
+  });
+
+  it("refuses on a device with no screen lock", async () => {
+    const { signedIn } = await signedInHolder();
+    const requests = backend();
+    bridge.authenticateUser.mockResolvedValue("unavailable");
+    await expect(signedIn.exportPrivateKey()).rejects.toMatchObject({ code: "unavailable" });
+    expect(requests).toHaveLength(0);
+  });
+
+  it("asks for a new sign-in when Cavos finds the last one too old", async () => {
+    const { signedIn } = await signedInHolder();
+    backend(true);
+    await expect(signedIn.exportPrivateKey()).rejects.toMatchObject({ code: "not-authenticated" });
   });
 });

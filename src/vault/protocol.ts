@@ -86,6 +86,18 @@ export interface VaultMethods {
    * with the wallet's spend key. Null when this browser holds no key.
    */
   consent(params: { userId: string; appSalt: string; challenge: string }): ConsentProof | null;
+  /**
+   * Show the user their wallet's private key, in the vault. They confirm first,
+   * and Cavos records the export, which it allows only soon after a sign-in.
+   * Nothing comes back: the key never leaves the vault for the app.
+   */
+  exportKey(params: {
+    userId: string;
+    appSalt: string;
+    challenge: string;
+    environment?: "development" | "production";
+    authToken?: string | null;
+  }): void;
   /** Remove this browser's copy of the account: its keys and wraps. */
   erase(params: { userId: string; appSalt: string }): void;
   /** Create a passkey that can restore the connected account on another device. */

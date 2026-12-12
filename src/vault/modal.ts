@@ -1,10 +1,22 @@
 import type { ConsentAction } from "../account/consent";
+import type { ExportedKey } from "../secret/exportKey";
 import { PasskeyPrf } from "../chains/stellar/PasskeyPrf";
 import type { PasskeyPrfProvider } from "../signer/PasskeyProvider";
 import { POPUP_READY, POPUP_RESULT, type PopupIntent, type PopupResult } from "./protocol";
 import type { Line } from "./policy";
 import { canTrackVisibility, hostOf, renderReview } from "./review";
-import { armableButton, button, el, setEnabled, sheet, type Armable, type Sheet } from "./ui";
+import {
+  armableButton,
+  button,
+  caption,
+  details,
+  el,
+  setEnabled,
+  sheet,
+  shortAddress,
+  type Armable,
+  type Sheet,
+} from "./ui";
 
 /** Approve fills in over this long once the modal is seen, so a click aimed at something else cannot land on it. */
 const ARM_MS = 700;
@@ -25,7 +37,23 @@ const CONSENT_COPY: Record<ConsentAction, { title: string; body: string; confirm
     body: "Cavos will keep a recovery copy of your key, sealed in its recovery enclave, the next time you sign in.",
     confirm: "Turn on",
   },
+  export_key: {
+    title: "Show your private key",
+    body: "Anyone who has this key controls your wallet and can take its funds. Once it is shown, Cavos cannot change it or take it back. Never share it, and only enter it in a wallet you trust.",
+    confirm: "Show key",
+  },
 };
+
+const CHAIN_NAME: Record<ExportedKey["chain"], string> = { starknet: "Starknet", solana: "Solana", stellar: "Stellar" };
+
+const IMPORT_HINT: Record<ExportedKey["chain"], string> = {
+  starknet: "Import it into a Starknet wallet as an OpenZeppelin account at this address.",
+  solana: "Import it into a Solana wallet such as Phantom or Solflare.",
+  stellar: "Import it into a Stellar wallet as a secret key.",
+};
+
+/** A copied key is taken off the clipboard after this long, if it is still there. */
+const CLIPBOARD_MS = 60_000;
 
 type Secret = { secret: Uint8Array; credentialId?: Uint8Array };
 
@@ -45,6 +73,11 @@ export class VaultModal {
 
   consent(action: ConsentAction): Promise<boolean> {
     return this.serial(() => this.showConsent(action));
+  }
+
+  /** Show the key until the user closes the sheet. It is not in the page until they choose to reveal it. */
+  showKey(key: ExportedKey): Promise<void> {
+    return this.serial(() => this.renderKey(key));
   }
 
   passkey(user: { userId: string; userName: string }): PasskeyPrfProvider {
@@ -189,6 +222,67 @@ export class VaultModal {
     });
   }
 
+  private async renderKey(key: ExportedKey): Promise<void> {
+    const view = await this.open();
+    view.title.textContent = "Your private key";
+    const secret = el("div", {
+      marginTop: "16px",
+      padding: "14px",
+      borderRadius: "10px",
+      background: "rgba(255,255,255,0.08)",
+      color: "#FFFFFF",
+      fontSize: "13px",
+      lineHeight: "1.5",
+      overflowWrap: "anywhere",
+      userSelect: "all",
+    }, "Hidden");
+    secret.setAttribute("aria-live", "polite");
+    view.body.append(
+      details([
+        { label: "Network", value: CHAIN_NAME[key.chain] },
+        { label: "Address", value: shortAddress(key.address), full: key.address, mono: true },
+      ]),
+      secret,
+      caption(`${IMPORT_HINT[key.chain]} Copying puts it on this device's clipboard, where other apps can read it.`),
+    );
+    return new Promise((resolve) => {
+      const reveal = button("Reveal", "primary");
+      const copy = button("Copy", "secondary");
+      const done = button("Done", "secondary");
+      setEnabled(copy, false);
+      let settled = false;
+      const finish = async () => {
+        if (settled) return;
+        settled = true;
+        secret.textContent = "";
+        document.removeEventListener("keydown", onKey);
+        await this.dismiss(view);
+        resolve();
+      };
+      const onKey = (event: KeyboardEvent) => {
+        if (event.key === "Escape") void finish();
+      };
+      document.addEventListener("keydown", onKey);
+      reveal.onclick = () => {
+        secret.textContent = key.privateKey;
+        reveal.remove();
+        setEnabled(copy, true);
+      };
+      copy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(key.privateKey);
+        } catch {
+          copy.textContent = "Select the key to copy it";
+          return;
+        }
+        copy.textContent = "Copied";
+        setTimeout(() => void forgetCopied(key.privateKey), CLIPBOARD_MS);
+      };
+      done.onclick = () => void finish();
+      view.actions.append(reveal, copy, done);
+    });
+  }
+
   /** `create` adds a passkey to a wallet; otherwise an existing passkey opens it on this device. */
   private async showPasskey(
     user: { userId: string; userName: string },
@@ -301,4 +395,13 @@ function guard(target: Element, approve: Armable): () => void {
   );
   observer.observe(target);
   return () => observer.disconnect();
+}
+
+/** Clear the clipboard if it still holds the key. A browser that will not let the vault read it keeps it. */
+async function forgetCopied(text: string): Promise<void> {
+  try {
+    if ((await navigator.clipboard.readText()) === text) await navigator.clipboard.writeText("");
+  } catch {
+    // Reading the clipboard needs a permission the vault may not have.
+  }
 }

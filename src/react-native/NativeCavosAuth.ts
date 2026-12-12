@@ -26,6 +26,7 @@ export type NativeCavosAuthErrorCode =
   | "cancelled"
   | "callback-invalid"
   | "not-authenticated"
+  | "unavailable"
   | "http-error";
 
 export class NativeCavosAuthError extends Error {

@@ -11,6 +11,6 @@ Pod::Spec.new do |s|
   s.static_framework = true
   s.swift_version  = '5.9'
   s.source_files   = 'ios/*.{h,m,mm,swift}'
-  s.frameworks     = 'Security', 'AuthenticationServices', 'CryptoKit'
+  s.frameworks     = 'Security', 'AuthenticationServices', 'CryptoKit', 'LocalAuthentication'
   s.dependency 'ExpoModulesCore'
 end

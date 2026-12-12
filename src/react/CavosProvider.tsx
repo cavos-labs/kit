@@ -331,6 +331,13 @@ export interface CavosContextValue {
    */
   deleteAccount: () => Promise<void>;
   /**
+   * Show the user their wallet's private key, inside the Cavos vault, so they
+   * can take the account to another wallet. The user confirms there and Cavos
+   * records the export; the key is never returned to the app. Cavos allows it
+   * only within 10 minutes of a sign-in. Needs the vault and an `appId`.
+   */
+  exportPrivateKey: () => Promise<void>;
+  /**
    * Stop Cavos holding a recovery copy of the key for sign-in recovery. The user
    * confirms in the Cavos vault. Needs this device to hold the wallet key.
    */
@@ -1374,6 +1381,20 @@ export function CavosProvider({
     logout();
   }, [consentSession, logout, refreshHostToken]);
 
+  const exportPrivateKey = useCallback(async () => {
+    await refreshHostToken();
+    const { userId, appSalt, vault, client } = consentSession('exportPrivateKey');
+    const cfg = configRef.current;
+    const challenge = await client.challenge('export_key');
+    await vault.exportKey({
+      userId,
+      appSalt,
+      challenge,
+      ...(cfg.environment ? { environment: cfg.environment } : {}),
+      authToken: walletAuth.getAuthToken?.() ?? null,
+    });
+  }, [consentSession, refreshHostToken, walletAuth]);
+
   const setEnclaveRecovery = useCallback(
     async (enabled: boolean) => {
       await refreshHostToken();
@@ -1430,6 +1451,7 @@ export function CavosProvider({
     recover,
     submitSocialRecoveryToken,
     deleteAccount,
+    exportPrivateKey,
     disableEnclaveRecovery,
     enableEnclaveRecovery,
     logout,

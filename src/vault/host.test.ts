@@ -9,7 +9,9 @@ import { unwrapDek } from "../secret/passkeyWrap";
 import type { StoredPasskeyWrap } from "../registry/PasskeyWrapStore";
 import { solanaSpendFromSeed } from "../signer/Ed25519SpendSigner";
 import { prefixedMessageBytes } from "../signing";
-import { consentAction, consentMessage, type ConsentAction } from "../account/consent";
+import { consentAction, consentMessage, type ConsentAction, type ConsentProof } from "../account/consent";
+import { nativeAddress, parseAppSalt } from "../secret/derive";
+import type { ExportedKey } from "../secret/exportKey";
 import { bytesToBase64Url, utf8ToBytes } from "../crypto/encoding";
 import { NO_IDENTITY } from "./identity";
 import { createVaultHandler, serveVault } from "./host";
@@ -44,6 +46,8 @@ function setup(
   const prf = new Uint8Array(32).fill(5);
   const dekReads: LocalDekInput[] = [];
   const wraps: StoredPasskeyWrap[] = [];
+  const shown: ExportedKey[] = [];
+  const exports = { refuse: false, recorded: [] as { authToken?: string | null; challenge: string; proof: ConsentProof }[] };
   const handle = createVaultHandler({
     appId: "app",
     backendUrl: "https://cavos.test",
@@ -77,6 +81,13 @@ function setup(
       consents.push(action);
       return consent.answer;
     },
+    showKey: async (key) => {
+      shown.push(key);
+    },
+    recordKeyExport: async (auth, challenge, proof) => {
+      if (exports.refuse) throw new Error('kit/account: 403 {"error":"fresh_sign_in_required"}');
+      exports.recorded.push({ authToken: auth.authToken, challenge, proof });
+    },
     readDek: async (input) => {
       dekReads.push(input);
       if (!consent.keyOnDevice) throw new Error("kit/secret: this device does not hold the wallet key.");
@@ -104,7 +115,24 @@ function setup(
     channel.port1.close();
     channel.port2.close();
   };
-  return { consents, consent, client, asked, networks, scopes, stellarKey, starknetSpend, close, dek, prf, dekReads, wraps, spend };
+  return {
+    consents,
+    consent,
+    client,
+    asked,
+    networks,
+    scopes,
+    stellarKey,
+    starknetSpend,
+    close,
+    dek,
+    prf,
+    dekReads,
+    wraps,
+    spend,
+    shown,
+    exports,
+  };
 }
 
 function solTransfer(from: string, lamports: number): Uint8Array {
@@ -404,6 +432,80 @@ describe("vault consent", () => {
     const { spend } = await client.connectSolana(params);
     const message = utf8ToBytes(consentMessage(challengeFor("delete_account")));
     await expect(spend!.signTransaction(message)).rejects.toThrow("refusing to sign a consent message as a transaction");
+    close();
+  });
+});
+
+describe("vault key export", () => {
+  const request = (challenge = challengeFor("export_key")) => ({
+    userId: "u1",
+    appSalt: "salt",
+    challenge,
+    authToken: "token",
+  });
+
+  it("shows the key in the vault after the user confirms and Cavos records it, and returns nothing", async () => {
+    const { client, consents, exports, shown, dek, close } = setup();
+    await client.connectSolana(params);
+    const challenge = challengeFor("export_key");
+    await expect(client.exportKey(request(challenge))).resolves.toBeUndefined();
+    expect(consents).toEqual(["export_key"]);
+    expect(exports.recorded).toHaveLength(1);
+    const [{ authToken, proof }] = exports.recorded;
+    expect(authToken).toBe("token");
+    expect(
+      ed25519.verify(
+        Buffer.from(proof.signature[0], "hex"),
+        utf8ToBytes(consentMessage(challenge)),
+        Buffer.from(proof.public_key, "hex"),
+      ),
+    ).toBe(true);
+    expect(shown).toHaveLength(1);
+    expect(shown[0].address).toBe(nativeAddress(parseMasterDEK(dek), "solana", parseAppSalt("salt")));
+    close();
+  });
+
+  it("shows nothing and records nothing when the user cancels", async () => {
+    const { client, consent, exports, shown, close } = setup();
+    await client.connectSolana(params);
+    consent.answer = false;
+    await expect(client.exportKey(request())).rejects.toThrow("the user cancelled");
+    expect(exports.recorded).toHaveLength(0);
+    expect(shown).toHaveLength(0);
+    close();
+  });
+
+  it("shows nothing when Cavos refuses to record the export", async () => {
+    const { client, exports, shown, close } = setup();
+    await client.connectSolana(params);
+    exports.refuse = true;
+    await expect(client.exportKey(request())).rejects.toThrow("fresh_sign_in_required");
+    expect(shown).toHaveLength(0);
+    close();
+  });
+
+  it("refuses before a wallet is open", async () => {
+    const { client, consents, close } = setup();
+    await expect(client.exportKey(request())).rejects.toThrow(SIGN_IN_REQUIRED);
+    expect(consents).toHaveLength(0);
+    close();
+  });
+
+  it("refuses a challenge for another action", async () => {
+    const { client, consents, close } = setup();
+    await client.connectSolana(params);
+    await expect(client.exportKey(request(challengeFor("delete_account")))).rejects.toThrow("not a key export challenge");
+    expect(consents).toHaveLength(0);
+    close();
+  });
+
+  it("will not sign an export challenge through consent, where the key is never shown", async () => {
+    const { client, consents, close } = setup();
+    await client.connectSolana(params);
+    await expect(client.consent({ userId: "u1", appSalt: "salt", challenge: challengeFor("export_key") })).rejects.toThrow(
+      "a key export goes through exportKey",
+    );
+    expect(consents).toHaveLength(0);
     close();
   });
 });

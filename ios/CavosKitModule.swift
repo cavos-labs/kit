@@ -2,6 +2,7 @@ import ExpoModulesCore
 import Security
 import CryptoKit
 import AuthenticationServices
+import LocalAuthentication
 import UIKit
 
 public final class CavosKitModule: Module {
@@ -56,6 +57,34 @@ public final class CavosKitModule: Module {
     }
     AsyncFunction("setStoredValue") { (key: String, value: String?) in
       UserDefaults.standard.set(value, forKey: "cavos.\(Self.digest(key))")
+    }
+    /// Asks the device owner to authenticate: Face ID, Touch ID or the passcode.
+    /// Resolves "authenticated", "cancelled", "failed", or "unavailable" when the device has no passcode.
+    AsyncFunction("authenticateUser") { (reason: String, promise: Promise) in
+      let context = LAContext()
+      var unavailable: NSError?
+      guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &unavailable) else {
+        promise.resolve("unavailable")
+        return
+      }
+      // Without this key iOS terminates the app on the first Face ID prompt.
+      if context.biometryType == .faceID,
+         Bundle.main.object(forInfoDictionaryKey: "NSFaceIDUsageDescription") == nil {
+        promise.reject(CavosNativeError("Add NSFaceIDUsageDescription to the app's Info.plist to ask for Face ID"))
+        return
+      }
+      context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, error in
+        if success {
+          promise.resolve("authenticated")
+          return
+        }
+        switch (error as? LAError)?.code {
+        case .userCancel?, .appCancel?, .systemCancel?:
+          promise.resolve("cancelled")
+        default:
+          promise.resolve("failed")
+        }
+      }
     }
     AsyncFunction("createPasskey") { (json: String, promise: Promise) in
       Task { @MainActor in

@@ -6,7 +6,7 @@ import { zeroize, type MasterDEK } from "../secret/dek";
 import { deriveSeed, parseAppSalt, type NativeChain } from "../secret/derive";
 
 /** What a user can ask Cavos to do to their account, each one confirmed in the vault. */
-export type ConsentAction = "delete_account" | "disable_recovery" | "enable_recovery";
+export type ConsentAction = "delete_account" | "disable_recovery" | "enable_recovery" | "export_key";
 
 /** A signature by the wallet's spend key over the consent message. */
 export type ConsentProof = {
@@ -17,7 +17,7 @@ export type ConsentProof = {
 
 export const CONSENT_PREFIX = "Cavos Consent:\n";
 
-const ACTIONS: readonly ConsentAction[] = ["delete_account", "disable_recovery", "enable_recovery"];
+const ACTIONS: readonly ConsentAction[] = ["delete_account", "disable_recovery", "enable_recovery", "export_key"];
 
 /** The text the wallet signs for a server-issued challenge. */
 export function consentMessage(challenge: string): string {

@@ -154,6 +154,11 @@ export class VaultClient {
     return this.call("consent", params);
   }
 
+  /** Show the user their private key inside the vault, after they confirm. The key is never returned to the page. */
+  exportKey(params: VaultParams<"exportKey">): Promise<void> {
+    return this.call("exportKey", params);
+  }
+
   /** Remove this browser's keys and wraps for the account. */
   erase(userId: string, appSalt: string): Promise<void> {
     return this.call("erase", { userId, appSalt });
@@ -318,7 +323,7 @@ function mountIframe(url: string, appId: string): Promise<MessagePort> {
   iframe.src = url;
   // aria-label, not title: Safari shows a title as a tooltip over the whole page.
   iframe.setAttribute("aria-label", "Cavos");
-  iframe.allow = `publickey-credentials-get ${origin}; publickey-credentials-create ${origin}`;
+  iframe.allow = `publickey-credentials-get ${origin}; publickey-credentials-create ${origin}; clipboard-write ${origin}`;
   iframe.style.cssText =
     "display:none;position:fixed;inset:0;width:100%;height:100%;border:0;z-index:2147483647;background:transparent;color-scheme:normal";
   document.body.append(iframe);

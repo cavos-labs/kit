@@ -1,10 +1,17 @@
 package xyz.cavos.kit
 
+import android.app.KeyguardManager
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
+import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.credentials.CreatePublicKeyCredentialRequest
 import androidx.credentials.CreatePublicKeyCredentialResponse
 import androidx.credentials.CredentialManager
@@ -14,6 +21,8 @@ import androidx.credentials.PublicKeyCredential
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -70,6 +79,37 @@ class CavosKitModule : Module() {
     }
     AsyncFunction("createPasskey") Coroutine { json: String -> createPasskey(json) }
     AsyncFunction("getPasskey") Coroutine { json: String -> getPasskey(json) }
+    AsyncFunction("authenticateUser") Coroutine { reason: String -> authenticateUser(reason) }
+  }
+
+  /**
+   * Asks the device owner to authenticate: a strong biometric or the screen lock.
+   * Returns "authenticated", "cancelled", "failed", or "unavailable" when the device has no screen lock.
+   */
+  private suspend fun authenticateUser(reason: String): String = withContext(Dispatchers.Main) {
+    val keyguard = context.getSystemService(KeyguardManager::class.java)
+    if (keyguard?.isDeviceSecure != true) return@withContext "unavailable"
+    val activity = appContext.currentActivity as? FragmentActivity
+      ?: error("Asking for the screen lock needs a FragmentActivity")
+    // A strong biometric with the screen lock as fallback is only offered from API 30.
+    val allowed = if (Build.VERSION.SDK_INT >= 30) BIOMETRIC_STRONG or DEVICE_CREDENTIAL else BIOMETRIC_WEAK or DEVICE_CREDENTIAL
+    suspendCancellableCoroutine { continuation ->
+      val prompt = BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), object : BiometricPrompt.AuthenticationCallback() {
+        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+          if (continuation.isActive) continuation.resume("authenticated")
+        }
+        override fun onAuthenticationError(code: Int, message: CharSequence) {
+          val cancelled = code == BiometricPrompt.ERROR_USER_CANCELED ||
+            code == BiometricPrompt.ERROR_CANCELED ||
+            code == BiometricPrompt.ERROR_NEGATIVE_BUTTON
+          if (continuation.isActive) continuation.resume(if (cancelled) "cancelled" else "failed")
+        }
+      })
+      continuation.invokeOnCancellation { prompt.cancelAuthentication() }
+      prompt.authenticate(
+        BiometricPrompt.PromptInfo.Builder().setTitle(reason).setAllowedAuthenticators(allowed).build(),
+      )
+    }
   }
 
   private suspend fun createPasskey(json: String): Map<String, Any> = withContext(Dispatchers.Main) {

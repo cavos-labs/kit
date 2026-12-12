@@ -21,6 +21,9 @@ module.exports = function withCavosKit(config, props = {}) {
     const types = result.modResults.CFBundleURLTypes || [];
     types.push({ CFBundleURLSchemes: [scheme] });
     result.modResults.CFBundleURLTypes = types;
+    // Face ID confirms the device owner before a key export; iOS requires a reason.
+    result.modResults.NSFaceIDUsageDescription ||=
+      props.faceIDPermission || "Confirm it's you before your wallet's private key is shown.";
     return result;
   });
   return withAndroidManifest(config, (result) => {
