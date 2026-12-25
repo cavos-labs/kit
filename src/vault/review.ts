@@ -26,6 +26,7 @@ function lineDetail(line: Line): Detail {
   if (line.kind === "send") {
     return { label: `Send ${line.amount} ${line.asset}`, value: shortAddress(line.to), full: line.to, mono: true };
   }
+  if (line.kind === "message") return { label: "Message", value: line.text };
   return line.target
     ? { label: line.text, value: shortAddress(line.target), full: line.target, mono: true }
     : { label: line.text, value: "" };

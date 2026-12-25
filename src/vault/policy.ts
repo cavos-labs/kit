@@ -1,5 +1,4 @@
-import type { NativeChain } from "../secret/derive";
-import type { VaultLimit, VaultPolicy } from "./limits";
+import type { LimitChain, VaultLimit, VaultPolicy } from "./limits";
 
 export interface Spend {
   asset: string;
@@ -11,20 +10,24 @@ export interface Spend {
 /** What the user reads when the vault asks: sends get their own layout, everything else a line of text. */
 export type Line =
   | { kind: "send"; amount: string; asset: string; to: string }
-  | { kind: "action"; text: string; target?: string };
+  | { kind: "action"; text: string; target?: string }
+  /** Text the user signs as it is, shown whole. */
+  | { kind: "message"; text: string };
 
 export interface ParsedTx {
   /** Limits of any other chain do not apply. */
-  chain: NativeChain;
+  chain: LimitChain;
   spends: Spend[];
   lines: Line[];
   /** Signer changes, unknown programs: never inside a limit, so the app's over-limit rule decides. */
   flagged: boolean;
+  /** The most the network can charge on top, for the user to read. Already counted in `spends`. */
+  fee?: { amount: string; asset: string };
 }
 
 export type Decision = "sign" | "confirm" | "block";
 
-export function emptyParsed(chain: NativeChain): ParsedTx {
+export function emptyParsed(chain: LimitChain): ParsedTx {
   return { chain, spends: [], lines: [], flagged: false };
 }
 
