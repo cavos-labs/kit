@@ -183,6 +183,7 @@ export class CavosSolana {
         )
       : await resolveNativeSolana({
           identity,
+          network: opts.network,
           appSalt: opts.appSalt,
           registry,
           credential: opts.credential,

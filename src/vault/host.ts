@@ -161,6 +161,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
       identity: { userId: params.userId, ...(params.userName ? { email: params.userName } : {}) },
       appSalt: params.appSalt,
       keyScope: scope,
+      network: params.network,
       registry: new HttpWalletRegistry({
         baseUrl: deps.backendUrl,
         appId: deps.appId,

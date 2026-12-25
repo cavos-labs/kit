@@ -233,6 +233,7 @@ export class CavosStellar {
           )
         : await resolveNativeStellar({
             identity,
+            network: opts.network,
             appSalt: opts.appSalt,
             registry: registry ?? new InMemoryWalletRegistry(),
             credential: opts.credential,

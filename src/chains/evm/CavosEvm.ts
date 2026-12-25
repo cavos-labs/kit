@@ -164,6 +164,7 @@ export class CavosEvm {
         )
       : await resolveNativeEvm({
           identity,
+          network: opts.network,
           appSalt: opts.appSalt,
           registry:
             opts.registry ??

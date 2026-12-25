@@ -217,6 +217,7 @@ export class CavosStarknet {
     } else {
       const native = await resolveNativeStarknet({
         identity,
+        network: opts.network,
         appSalt: opts.appSalt,
         registry,
         credential: opts.credential,

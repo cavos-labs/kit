@@ -139,6 +139,8 @@ export class SocialRecoveryClient {
 
   async enroll(params: {
     walletAddress: string;
+    /** The registry network the wallet is on. One address can be on several. */
+    network?: string;
     credential: SocialRecoveryCredential;
     dek?: Uint8Array;
   }): Promise<{ sessionId: string; result: SocialRecoveryResult }> {
@@ -146,7 +148,7 @@ export class SocialRecoveryClient {
       params.walletAddress,
       "enroll",
       params.credential,
-      Boolean(params.dek),
+      { dekEnroll: Boolean(params.dek), network: params.network },
     );
     const channelKey = await verifiedChannelKey(
       session.session_id,
@@ -178,11 +180,15 @@ export class SocialRecoveryClient {
 
   async recover(params: {
     walletAddress: string;
+    /** The registry network the wallet is on. One address can be on several. */
+    network?: string;
     credential: SocialRecoveryCredential;
     authorizations?: ChainAuthorization[];
     recipientPublicSec1?: Uint8Array;
   }): Promise<{ sessionId: string; result: SocialRecoveryResult }> {
-    const session = await this.start(params.walletAddress, "recover", params.credential).catch(async (error) => {
+    const session = await this.start(params.walletAddress, "recover", params.credential, {
+      network: params.network,
+    }).catch(async (error) => {
       const release = mismatchedRelease(error);
       if (release === null) throw error;
       await WebCryptoLoginKey.signInWith(this.opts.appId, release);
@@ -222,7 +228,7 @@ export class SocialRecoveryClient {
     walletAddress: string,
     action: SocialRecoveryAction,
     credential: SocialRecoveryCredential,
-    dekEnroll = false,
+    { dekEnroll = false, network }: { dekEnroll?: boolean; network?: string } = {},
   ): Promise<StartedSession> {
     const loginRelease = (await this.loginKey())?.enclaveRelease;
     return this.fetchJson("/api/recovery/social/sessions", {
@@ -231,6 +237,7 @@ export class SocialRecoveryClient {
         app_id: this.opts.appId,
         ...(this.opts.environment ? { environment: this.opts.environment } : {}),
         wallet_address: walletAddress,
+        ...(network ? { network } : {}),
         action,
         // An app may offer every provider, so the one this credential came from
         // decides the policy. Control planes predating that ignore the field and

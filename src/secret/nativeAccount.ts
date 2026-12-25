@@ -22,6 +22,8 @@ export interface ResolveNativeInput<S extends { address(): string } = Ed25519Spe
   identity: Identity;
   appSalt: string;
   registry: WalletRegistry;
+  /** The network `registry` files the wallet under. */
+  network?: string;
   credential?: SocialRecoveryCredential;
   socialRecovery?: SocialRecoveryClient;
   recovery?: EnclaveDekPort;
@@ -196,7 +198,7 @@ function recoveryCredential(input: ResolveNativeInput<{ address(): string }>): S
 
 function dekPort(input: ResolveNativeInput<{ address(): string }>): EnclaveDekPort {
   if (input.recovery) return input.recovery;
-  if (input.socialRecovery) return toEnclaveDekPort(input.socialRecovery);
+  if (input.socialRecovery) return toEnclaveDekPort(input.socialRecovery, input.network);
   if (input.passkey) {
     if (!input.passkeyWraps || !input.appId) {
       throw new Error(`kit/${input.chain}: passkey restore needs an appId`);

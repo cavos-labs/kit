@@ -6,6 +6,8 @@ import { LOGIN_RELEASE_MISMATCH, type SocialRecoveryClient } from "./SocialRecov
 
 export function toEnclaveDekPort(
   client: Pick<SocialRecoveryClient, "enroll" | "recover" | "lookupDekEnrollment">,
+  /** The registry network this wallet is being opened on. */
+  network?: string,
 ): EnclaveDekPort {
   return {
     async lookupDek(params) {
@@ -28,6 +30,7 @@ export function toEnclaveDekPort(
       try {
         ({ result } = await client.enroll({
           walletAddress: params.address,
+          ...(network ? { network } : {}),
           credential: params.credential,
           dek: params.dek,
         }));
@@ -54,6 +57,7 @@ export function toEnclaveDekPort(
     async wrapDekToFactor(params) {
       const { result } = await client.recover({
         walletAddress: params.address,
+        ...(network ? { network } : {}),
         credential: params.credential,
         authorizations: [],
         recipientPublicSec1: params.recipientSec1,
