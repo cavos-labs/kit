@@ -214,18 +214,20 @@ describe("users who already have two secrets", () => {
     expect((await device.connect(user, "starknet")).address).toBe(registered.starknet);
   });
 
-  it("shows the registered address without a key, never another address, when nothing can recover it", async () => {
+  it("keeps the Starknet account older versions opened when nothing can open the registered one", async () => {
     const { user, secrets, registered } = await twoSecrets();
     const device = new Device();
+    const alone = { recovery: undefined, credential: undefined };
+    expect(await device.connect(user, "starknet", alone)).toEqual({ address: registered.starknet, spend: null, isNewAccount: false });
+
     device.store.rows.set(user.id, device.factor.wrap(secrets.solana));
-    const native = await resolveNativeStarknet({
-      identity: { userId: user.id },
-      appSalt,
-      registry: user.registries.starknet,
-      factor: device.factor,
-      store: device.store,
-    });
-    expect(native).toEqual({ address: registered.starknet, spend: null, isNewAccount: false });
+    const opened = nativeAddress(secrets.solana, "starknet", salt);
+    for (let visit = 0; visit < 2; visit++) {
+      const [starknet, evm] = await Promise.all([device.connect(user, "starknet", alone), device.connect(user, "evm", alone)]);
+      expect(starknet.address).toBe(opened);
+      expect((starknet as { spend: { address(): string } }).spend.address()).toBe(opened);
+      expect(evm.address).toBe(nativeAddress(secrets.solana, "evm", salt));
+    }
   });
 });
 

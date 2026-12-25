@@ -5,7 +5,7 @@ import {
 } from "../../secret/nativeAccount";
 import type { Ed25519Seed } from "../../secret/dek";
 
-export type ResolveNativeStellarInput = Omit<ResolveNativeInput, "chain" | "importSpend" | "loadPersisted">;
+export type ResolveNativeStellarInput = Omit<ResolveNativeInput, "chain" | "importSpend" | "loadPersisted" | "loadUnregistered">;
 
 type StellarSpend = { address(): string; control: ControlKey };
 

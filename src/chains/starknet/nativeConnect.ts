@@ -1,6 +1,6 @@
 import { resolveNative, type ResolveNativeInput } from "../../secret/nativeAccount";
 import type { Ed25519Seed } from "../../secret/dek";
-import { loadFromWraps } from "../../secret/persistedWrap";
+import { loadFromSharedWrap, loadFromWraps } from "../../secret/persistedWrap";
 import { starkKeyFromSeed, starkPublicKey, starknetAddressFromPublicKey } from "./keys";
 
 /** The in-memory Stark key. WebCrypto cannot hold one, so it is re-derived from the DEK whenever it is needed. */
@@ -19,6 +19,7 @@ export async function resolveNativeStarknet(
     ...input,
     chain: "starknet",
     loadPersisted: input.loadPersisted ?? ((_keyId, claim) => loadFromWraps("starknet", input, starknetSpendFromSeed, claim)),
+    loadUnregistered: () => loadFromSharedWrap("starknet", input, starknetSpendFromSeed),
     importSpend: input.importSpend ?? (async (seed) => starknetSpendFromSeed(seed)),
   });
 }

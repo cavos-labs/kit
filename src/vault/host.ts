@@ -70,7 +70,7 @@ import {
   type VaultRequest,
 } from "./protocol";
 
-type NativeBase = Omit<ResolveNativeInput, "chain" | "importSpend" | "loadPersisted">;
+type NativeBase = Omit<ResolveNativeInput, "chain" | "importSpend" | "loadPersisted" | "loadUnregistered">;
 
 export interface VaultHandlerDeps {
   /** As the page names it: the app's UUID or its `cav_…` id. */

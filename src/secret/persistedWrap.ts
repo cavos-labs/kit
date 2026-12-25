@@ -21,29 +21,10 @@ export async function loadFromWraps<S extends { address(): string }>(
   fromSeed: (seed: Ed25519Seed) => S,
   claim: boolean,
 ): Promise<S | null> {
+  const wraps = await openWraps(chain, input, fromSeed);
+  if (!wraps) return null;
+  const { find, spendFrom, ownSlot, appSalt } = wraps;
   const { userId } = input.identity;
-  const scoped = (id: string) => (input.keyScope ? `${input.keyScope}|${id}` : id);
-  const appSalt = parseAppSalt(input.appSalt);
-  const wraps = { store: input.store ?? idbWrapStore(input.keyScope), userId, appSalt };
-  if (!(await holdsAnyWrap(wraps))) return null;
-
-  let factor = input.factor;
-  if (!factor) {
-    const key = await WebCryptoDeviceUnwrapKey.load({ keyId: scoped(`${userId}:${input.appSalt}`) }).catch(() => null);
-    if (!key) return null;
-    factor = deviceFactorFromUnwrapKey(key);
-  }
-  const { unwrap } = factor;
-  const ownSlot = chainSlot(userId, chain, appSalt);
-  const spendFrom = (dek: MasterDEK): S => {
-    const seed = deriveSeed(dek, chain, appSalt);
-    zeroize(dek);
-    try {
-      return fromSeed(seed);
-    } finally {
-      zeroize(seed);
-    }
-  };
 
   let registered;
   try {
@@ -52,7 +33,7 @@ export async function loadFromWraps<S extends { address(): string }>(
     // Signing must keep working with Cavos unreachable. The chain's own slot
     // was checked when it was written. Starknet wallets from older versions
     // only have the shared one; EVM has no older versions.
-    const held = await findDek(wraps, chain, unwrap, () => true);
+    const held = await find(() => true);
     if (!held) return null;
     if (held.slot === ownSlot || (held.slot === sharedSlot(userId) && chain !== "evm")) return spendFrom(held.dek);
     zeroize(held.dek);
@@ -60,12 +41,7 @@ export async function loadFromWraps<S extends { address(): string }>(
   }
 
   if (!registered && !claim) return null;
-  const held = await findDek(
-    wraps,
-    chain,
-    unwrap,
-    (dek) => !registered || nativeAddress(dek, chain, appSalt) === registered.address,
-  );
+  const held = await find((dek) => !registered || nativeAddress(dek, chain, appSalt) === registered.address);
   if (!held) return null;
   const spend = spendFrom(held.dek);
   if (!registered) {
@@ -78,4 +54,59 @@ export async function loadFromWraps<S extends { address(): string }>(
   }
   if (held.slot !== ownSlot) await wraps.store.put(ownSlot, held.wrap);
   return spend;
+}
+
+/**
+ * Versions before 0.8 could create two DEKs for a user who connected several
+ * chains at once and keep only the last. Starknet then registered an address
+ * from the lost one, and from the next visit on opened the one derived from the
+ * kept DEK. The user's funds are in the latter.
+ */
+export async function loadFromSharedWrap<S extends { address(): string }>(
+  chain: NativeChain,
+  input: Omit<ResolveNativeInput<S>, "chain">,
+  fromSeed: (seed: Ed25519Seed) => S,
+): Promise<S | null> {
+  const wraps = await openWraps(chain, input, fromSeed);
+  const wrap = await wraps?.store.get(sharedSlot(input.identity.userId));
+  const dek = wrap && (await wraps!.unwrap(wrap).catch(() => null));
+  return dek ? wraps!.spendFrom(dek) : null;
+}
+
+/** What this device holds of the user, or null when it cannot open any of it. */
+async function openWraps<S extends { address(): string }>(
+  chain: NativeChain,
+  input: Omit<ResolveNativeInput<S>, "chain">,
+  fromSeed: (seed: Ed25519Seed) => S,
+) {
+  const { userId } = input.identity;
+  const scoped = (id: string) => (input.keyScope ? `${input.keyScope}|${id}` : id);
+  const appSalt = parseAppSalt(input.appSalt);
+  const store = input.store ?? idbWrapStore(input.keyScope);
+  const wraps = { store, userId, appSalt };
+  if (!(await holdsAnyWrap(wraps))) return null;
+
+  let factor = input.factor;
+  if (!factor) {
+    const key = await WebCryptoDeviceUnwrapKey.load({ keyId: scoped(`${userId}:${input.appSalt}`) }).catch(() => null);
+    if (!key) return null;
+    factor = deviceFactorFromUnwrapKey(key);
+  }
+  const { unwrap } = factor;
+  return {
+    store,
+    appSalt,
+    unwrap,
+    ownSlot: chainSlot(userId, chain, appSalt),
+    find: (accept: (dek: MasterDEK) => boolean) => findDek(wraps, chain, unwrap, accept),
+    spendFrom(dek: MasterDEK): S {
+      const seed = deriveSeed(dek, chain, appSalt);
+      zeroize(dek);
+      try {
+        return fromSeed(seed);
+      } finally {
+        zeroize(seed);
+      }
+    },
+  };
 }

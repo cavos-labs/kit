@@ -35,6 +35,8 @@ export interface ResolveNativeInput<S extends { address(): string } = Ed25519Spe
   importSpend?: (seed: Ed25519Seed, keyId: string) => Promise<S>;
   /** With `claim`, it may register an address this device holds and nobody has registered. */
   loadPersisted?: (keyId: string, claim: boolean) => Promise<S | null>;
+  /** The account an older version opened here instead of the registered one. Used when nothing can open that one. */
+  loadUnregistered?: () => Promise<S | null>;
   /**
    * Prefixes every stored key. The vault passes the app id, so one app can
    * never load another app's keys from the same browser storage.
@@ -141,7 +143,10 @@ export async function resolveNative<S extends { address(): string } = Ed25519Spe
     } catch (error) {
       const registered = await input.registry.lookup(input.identity.userId);
       if (!(error instanceof Error) || error.message !== NO_WRAP_SOURCE) throw error;
-      if (registered) return { address: registered.address, spend: null };
+      if (registered) {
+        const older = (await input.loadUnregistered?.()) ?? null;
+        return { address: older?.address() ?? registered.address, spend: older };
+      }
       throw new Error(`kit/${input.chain}: confirm with your passkey to open this wallet here. Sign in again to retry.`);
     }
     const address = ready.addresses[input.chain];
