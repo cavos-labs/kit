@@ -1,9 +1,9 @@
 /**
- * @cavos/kit — device-native accounts on Starknet, Solana, and Stellar.
+ * @cavos/kit — device-native accounts on Starknet, Solana, Stellar and EVM networks.
  *
  * Every chain is native: the spend key is HKDF of a MasterDEK (enclave seal or
  * passkey PRF). Starknet is the standard OpenZeppelin account with a stark key,
- * Solana and Stellar use Ed25519. Recovery is off-chain; there is no on-chain
+ * Solana and Stellar use Ed25519, and EVM a plain secp256k1 account. Recovery is off-chain; there is no on-chain
  * device list.
  */
 
@@ -144,6 +144,9 @@ export {
   fromDataEntries,
   type AccountEnvelope,
 } from "./chains/stellar/datamap";
+
+// EVM: one plain account (EOA) on every network
+export * from "./evm";
 
 // Low-level crypto / encoding (advanced use)
 export {

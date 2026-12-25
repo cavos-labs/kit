@@ -53,6 +53,7 @@ function addressOf(chain: NativeChain, publicKey: Uint8Array): string | null {
     case "stellar":
       return StrKey.encodeEd25519PublicKey(Buffer.from(publicKey));
     case "starknet":
+    case "evm":
       return null;
     default:
       return unknownChain(chain);

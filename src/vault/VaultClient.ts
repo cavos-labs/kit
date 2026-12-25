@@ -14,6 +14,7 @@ import {
 import type { AuthProvider, Identity } from "../auth/AuthProvider";
 import type { LoginVerifyRequest } from "../auth/enclaveLogin";
 import type { LoginHost, LoginStart } from "../auth/LoginHost";
+import type { EvmSigner } from "../chains/evm/spend";
 import type { PrivacyOperations } from "../chains/starknet/privacy/session";
 import type { ControlKey } from "../chains/stellar/WebCryptoControlKey";
 import type { SocialRecoveryCredential } from "../recovery/SocialRecoveryCredential";
@@ -136,6 +137,21 @@ export class VaultClient {
     };
   }
 
+  async connectEvm(params: Omit<ConnectParams, "chain">): Promise<{
+    address: string;
+    isNewAccount: boolean;
+    spend: EvmSigner | null;
+    passkey: boolean;
+  }> {
+    const result = await this.call("connect", { ...params, chain: "evm" });
+    return {
+      address: result.address,
+      isNewAccount: result.isNewAccount,
+      spend: this.evmSigner(result),
+      passkey: result.passkey === true,
+    };
+  }
+
   /** Wait for the Cavos window opened for `request`. See `signInWithVault`, which opens it. */
   signIn(provider: VaultLoginProvider, request: string): Promise<VaultProfile> {
     return this.call("signIn", { provider, request });
@@ -189,6 +205,17 @@ export class VaultClient {
       publicKeyRaw: () => publicKey,
       signTransaction: (message) => this.call("signSolanaTransaction", { handle, message }),
       signMessage: (message) => this.call("signMessage", { handle, message }),
+    };
+  }
+
+  private evmSigner({ handle, address, publicKey }: ConnectResult): EvmSigner | null {
+    if (!publicKey) return null;
+    return {
+      address: () => address,
+      signTransaction: (transaction) => this.call("signEvmTransaction", { handle, transaction }),
+      signTypedData: (typedData) =>
+        this.call("signEvmTypedData", { handle, typedData, chainId: Number(typedData.domain.chainId) }),
+      signMessage: (message) => this.call("signEvmMessage", { handle, message }),
     };
   }
 

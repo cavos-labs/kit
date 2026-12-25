@@ -11,7 +11,7 @@ import type { WrappedDEK } from "./wrap";
  * user, so each chain also keeps the wrap that opens its own address. Writing
  * one chain's wrap can then never destroy another's.
  */
-const CHAINS: Record<NativeChain, true> = { solana: true, stellar: true, starknet: true };
+const CHAINS: Record<NativeChain, true> = { solana: true, stellar: true, starknet: true, evm: true };
 
 export const sharedSlot = (userId: string): string => userId;
 export const chainSlot = (userId: string, chain: NativeChain): string => `${chain}|${userId}`;

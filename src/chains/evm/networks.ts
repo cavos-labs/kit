@@ -20,6 +20,9 @@ export interface EvmNetwork {
   readonly rpcUrl: string;
 }
 
+/** What a wallet is opened for: every mainnet, or every testnet. */
+export type EvmEnvironment = "evm-mainnet" | "evm-testnet";
+
 export const EVM_NATIVE_DECIMALS = 18;
 
 export const EVM_NETWORKS: readonly EvmNetwork[] = [

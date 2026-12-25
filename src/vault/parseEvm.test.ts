@@ -286,13 +286,25 @@ describe("EVM typed data", () => {
     }
   });
 
+  it("leaves out what is not part of the signature, so the user never reads it", () => {
+    const padded = {
+      ...permit,
+      types: { ...permit.types, Hidden: [{ name: "a", type: "string" }] },
+      message: { ...permit.message, note: "free money" },
+    };
+    const clean = readEvmTypedData(padded, 8453);
+    expect(Object.keys(clean.types).sort()).toEqual(["EIP712Domain", "Permit"]);
+    expect(JSON.stringify(read(padded).lines)).not.toContain("free money");
+    expect(hashTypedData(clean as unknown as TypedDataDefinition)).toBe(hashTypedData(permit as unknown as TypedDataDefinition));
+    // The wallet reads it, then the vault reads the copy.
+    expect(readEvmTypedData(clean, 8453)).toEqual(clean);
+  });
+
   it.each([
     ["no network", { domain: { name: "x", verifyingContract: USDC } }],
     ["another network", { domain: { ...permit.domain, chainId: 1 } }],
-    ["a value its type does not declare", { message: { ...permit.message, note: "free money" } }],
     ["a missing value", { message: { owner: ME } }],
     ["an extra domain field", { domain: { ...permit.domain, note: 1 } }],
-    ["a type nothing uses", { types: { ...permit.types, Hidden: [{ name: "a", type: "string" }] } }],
     ["a domain type that differs from the domain", { types: { ...permit.types, EIP712Domain: [{ name: "name", type: "string" }] } }],
     ["the domain as the message", { primaryType: "EIP712Domain" }],
     ["an undeclared message type", { primaryType: "toString" }],

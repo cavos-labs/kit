@@ -13,14 +13,14 @@ export function parseMasterDEK(bytes: Uint8Array): MasterDEK {
   if (bytes.length !== 32) {
     throw new Error("kit/secret: MasterDEK must be 32 bytes");
   }
-  return bytes.slice() as MasterDEK;
+  return Uint8Array.from(bytes) as MasterDEK;
 }
 
 export function parseEd25519Seed(bytes: Uint8Array): Ed25519Seed {
   if (bytes.length !== 32) {
     throw new Error("kit/secret: Ed25519Seed must be 32 bytes");
   }
-  return bytes.slice() as Ed25519Seed;
+  return Uint8Array.from(bytes) as Ed25519Seed;
 }
 
 export function generateMasterDEK(): MasterDEK {

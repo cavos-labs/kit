@@ -60,7 +60,7 @@ export function validateCavosConfig(config: CavosConfig): CavosConfigProblem[] {
     problems.push({
       code: "unused-paymaster-key",
       level: "warning",
-      message: `\`paymasterApiKey\` is ignored on ${chains.join(", ")} — gas is sponsored by the Cavos relayer, enabled by \`appId\`. Remove it so a Starknet key is not shipped where it is not needed.`,
+      message: `\`paymasterApiKey\` is ignored on ${chains.join(", ")}: only Starknet uses it. Remove it so a Starknet key is not shipped where it is not needed.`,
     });
   }
 

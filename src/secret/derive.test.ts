@@ -101,6 +101,6 @@ describe("native addresses", () => {
   });
 
   it("refuses a chain it does not know", () => {
-    expect(() => nativeAddress(dek, "evm" as NativeChain, salt)).toThrow('unknown chain "evm"');
+    expect(() => nativeAddress(dek, "bitcoin" as NativeChain, salt)).toThrow('unknown chain "bitcoin"');
   });
 });

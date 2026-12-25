@@ -1,4 +1,6 @@
 import { ed25519 } from "@noble/curves/ed25519";
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { keccak_256 } from "@noble/hashes/sha3";
 import { ec, hash } from "starknet";
 import { starkKeyFromSeed } from "../chains/starknet/keys";
 import { base64UrlToBytes, bytesToHex, bytesToUtf8, utf8ToBytes } from "../crypto/encoding";
@@ -64,6 +66,14 @@ export function signConsent(dek: MasterDEK, chain: NativeChain, appSalt: string,
           chain,
           public_key: hex(ed25519.getPublicKey(seed)),
           signature: [hex(ed25519.sign(utf8ToBytes(text), seed))],
+        };
+      case "evm":
+        // No Ethereum prefix on purpose: every message and transaction a page
+        // can have signed carries one, so none of them can pass for a consent.
+        return {
+          chain,
+          public_key: hex(secp256k1.getPublicKey(seed, false)),
+          signature: [secp256k1.sign(keccak_256(utf8ToBytes(text)), seed).toCompactHex()],
         };
       default:
         return unknownChain(chain);

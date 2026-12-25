@@ -9,6 +9,8 @@ import { resolveNativeStarknet, type StarknetSpend } from "../chains/starknet/na
 import { parseStarknetPrivacyConfig, type StarknetPrivacyConfig } from "../chains/starknet/privacy/config";
 import type { PrivacySdk } from "../chains/starknet/privacy/sdk";
 import { PrivacySession, type PrivacySessionDeps } from "../chains/starknet/privacy/session";
+import { resolveNativeEvm, type EvmSpend } from "../chains/evm/nativeConnect";
+import { evmNetwork } from "../chains/evm/networks";
 import { resolveNativeSolana } from "../chains/solana/nativeConnect";
 import { resolveNativeStellar } from "../chains/stellar/nativeConnect";
 import { DEFAULT_SOCIAL_RECOVERY_ATTESTATION } from "../recovery/attestationDefaults";
@@ -41,11 +43,15 @@ import type { JwksLoader } from "./idToken";
 import { createFrameLogin, type FrameLogin } from "./login/frame";
 import { idbLedger, type SpendLedger } from "./ledger";
 import { VaultModal } from "./modal";
+import { parseEvmTransaction, readEvmTransaction } from "./parseEvm";
+import { parseEvmMessage } from "./parseEvmMessage";
+import { parseEvmTypedData, readEvmTypedData } from "./parseEvmTypedData";
 import { parseSolanaMessage } from "./parseSolana";
 import { parseStellarAuthEntry, parseStellarTransaction } from "./parseStellar";
 import { STRICT_POLICY, type VaultPolicy } from "./limits";
 import { evaluate, totals, type Line, type ParsedTx } from "./policy";
 import { idbSessions, type SessionStore } from "./session";
+import type { ReviewContext } from "./review";
 import { createSignIns, type SignIns } from "./signIns";
 import {
   SIGN_IN_REQUIRED,
@@ -63,6 +69,8 @@ type NativeBase = Omit<ResolveNativeInput, "chain" | "importSpend" | "loadPersis
 
 export interface VaultHandlerDeps {
   appId: string;
+  /** The embedding page, as the browser reports it. */
+  origin: string;
   backendUrl: string;
   attestation?: AttestationPolicy;
   policy: VaultPolicy;
@@ -72,7 +80,7 @@ export interface VaultHandlerDeps {
   /** Reads an issuer's signing keys. Defaults to fetching its JWKS. */
   loadKeys?: JwksLoader;
   ledger: SpendLedger;
-  confirm(lines: Line[], context: { network: string }): Promise<boolean>;
+  confirm(lines: Line[], context: ReviewContext): Promise<boolean>;
   consent(action: ConsentAction): Promise<boolean>;
   /** The frame's half of a sign-in in a Cavos window. */
   windowLogin?: FrameLogin;
@@ -84,6 +92,7 @@ export interface VaultHandlerDeps {
   resolveSolana?: (input: NativeBase) => Promise<{ address: string; spend: Ed25519SpendSigner | null; isNewAccount: boolean }>;
   resolveStellar?: (input: NativeBase) => Promise<{ address: string; control?: ControlKey; isNewAccount: boolean }>;
   resolveStarknet?: (input: NativeBase) => Promise<{ address: string; spend: StarknetSpend | null; isNewAccount: boolean }>;
+  resolveEvm?: (input: NativeBase) => Promise<{ address: string; spend: EvmSpend | null; isNewAccount: boolean }>;
   solanaNetwork?: (recentBlockhash: string) => Promise<string>;
   /** Private transfer settings of the app for a network ("sepolia", "mainnet"), from the Cavos dashboard. Throws on an invalid one. */
   privacy?: (network: string) => StarknetPrivacyConfig | undefined;
@@ -99,6 +108,7 @@ interface Account {
   solana?: Ed25519SpendSigner;
   stellar?: ControlKey;
   starknet?: StarknetSpend;
+  evm?: EvmSpend;
   privacy?: PrivacySession;
   paymasterApiKey?: string;
 }
@@ -109,6 +119,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
   const resolveSolana = deps.resolveSolana ?? resolveNativeSolana;
   const resolveStellar = deps.resolveStellar ?? resolveNativeStellar;
   const resolveStarknet = deps.resolveStarknet ?? resolveNativeStarknet;
+  const resolveEvm = deps.resolveEvm ?? resolveNativeEvm;
   const readDek = deps.readDek ?? readLocalDek;
   const passkeyWraps =
     deps.passkeyWraps ??
@@ -206,6 +217,10 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
         const { address, control, isNewAccount } = await resolveStellar(input);
         return opened({ userId, address, network, stellar: control }, control?.publicKeyRaw() ?? null, isNewAccount);
       }
+      case "evm": {
+        const { address, spend, isNewAccount } = await resolveEvm(input);
+        return opened({ userId, address, network, evm: spend ?? undefined }, spend?.publicKeyRaw() ?? null, isNewAccount);
+      }
       default:
         return unknownChain(params.chain);
     }
@@ -234,16 +249,21 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     return exclusive(ledgerKey, async () => {
       const spent = new Map<string, bigint>();
       for (const asset of totals(parsed.spends).keys()) {
-        spent.set(asset, await deps.ledger.spentToday(ledgerKey, asset));
+        spent.set(asset, await deps.ledger.spentToday(ledgerKey, ledgerAsset(parsed, asset)));
       }
       const decision = evaluate(parsed, spent, deps.policy);
       if (decision === "block") throw new Error("kit/vault: this app's policy does not allow this transaction");
-      if (decision === "confirm" && !(await deps.confirm(parsed.lines, { network: await network() }))) {
+      if (decision === "confirm" && !(await deps.confirm(parsed.lines, { network: await network(), ...(parsed.fee ? { fee: parsed.fee } : {}) }))) {
         throw new Error("kit/vault: the user rejected this transaction");
       }
       const signature = await sign();
       // The daily limit caps what is signed without asking; what the user approved does not use it up.
-      if (decision === "sign") await deps.ledger.record(ledgerKey, parsed.spends);
+      if (decision === "sign") {
+        await deps.ledger.record(
+          ledgerKey,
+          parsed.spends.map((spend) => ({ ...spend, asset: ledgerAsset(parsed, spend.asset) })),
+        );
+      }
       return signature;
     });
   }
@@ -377,6 +397,27 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
       );
       return authorizeAndSign(acct, parsed, async () => network, sign);
     },
+    async signEvmTransaction({ handle, transaction }) {
+      const acct = account(handle);
+      const signer = requireKey(acct.evm);
+      const request = readEvmTransaction(transaction);
+      const network = evmNetworkOf(acct, request.chainId);
+      return authorizeAndSign(acct, parseEvmTransaction(request), async () => network, () => signer.signTransaction(request));
+    },
+    async signEvmTypedData({ handle, typedData, chainId }) {
+      const acct = account(handle);
+      const signer = requireKey(acct.evm);
+      const data = readEvmTypedData(typedData, chainId);
+      const network = evmNetworkOf(acct, chainId);
+      return authorizeAndSign(acct, parseEvmTypedData(data), async () => network, () => signer.signTypedData(data));
+    },
+    async signEvmMessage({ handle, message }) {
+      const acct = account(handle);
+      const signer = requireKey(acct.evm);
+      if (!(message instanceof Uint8Array)) throw new Error("kit/vault: message must be bytes");
+      const parsed = parseEvmMessage(message, acct.address, deps.origin);
+      return authorizeAndSign(acct, parsed, async () => "Any EVM network", () => signer.signMessage(message));
+    },
     async privacyStatus({ handle, token }) {
       return privacySession(account(handle), undefined).session.status(token);
     },
@@ -454,6 +495,23 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
   };
 
   return (request) => (methods[request.method] as (params: unknown) => Promise<unknown>)(request.params);
+}
+
+/**
+ * EVM keeps its own totals: it counts in 18 decimals and shares asset names,
+ * such as USDC, with chains that do not.
+ */
+function ledgerAsset(parsed: ParsedTx, asset: string): string {
+  return parsed.chain === "evm" ? `evm:${asset}` : asset;
+}
+
+/** The network's name. Refuses one outside the environment the wallet was opened for. */
+function evmNetworkOf(acct: Account, chainId: number): string {
+  const { name, testnet } = evmNetwork(chainId);
+  if ((testnet === true) !== (acct.network === "evm-testnet")) {
+    throw new Error(`kit/vault: ${name} is not a ${acct.network === "evm-testnet" ? "testnet" : "mainnet"} network, and this wallet was opened for one`);
+  }
+  return name;
 }
 
 function recentBlockhash(message: Uint8Array): string {
@@ -542,6 +600,7 @@ export function startVaultHost(opts: VaultHostOptions): void {
     window.addEventListener("message", (message) => windowLogin.onMessage(message));
     const handle = createVaultHandler({
       appId,
+      origin: event.origin,
       windowLogin,
       signIns: createSignIns(appId, tabStorage()),
       backendUrl: opts.backendUrl,
@@ -552,7 +611,7 @@ export function startVaultHost(opts: VaultHostOptions): void {
       privacy: app.privacy,
       ...(opts.privacySdk ? { privacySdk: opts.privacySdk } : {}),
       ledger: idbLedger(),
-      confirm: (lines, context) => modal.review(lines, context.network),
+      confirm: (lines, context) => modal.review(lines, context),
       consent: (action) => modal.consent(action),
       passkey: (user) => modal.passkey(user),
     });

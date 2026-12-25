@@ -1,11 +1,18 @@
 import type { Line } from "./policy";
-import { amountHero, caption, details, el, quietTitle, shortAddress, type Detail, type Sheet } from "./ui";
+import { amountHero, caption, details, el, messageBox, quietTitle, shortAddress, type Detail, type Sheet } from "./ui";
+
+export interface ReviewContext {
+  network: string;
+  /** The most the network can charge, on chains where the user pays it. */
+  fee?: { amount: string; asset: string };
+}
 
 /** What the user is asked to approve, the same in the vault frame and in the Cavos window. */
-export function renderReview(view: Sheet, lines: Line[], network: string, app: string): void {
+export function renderReview(view: Sheet, lines: Line[], { network, fee }: ReviewContext, app: string): void {
   const context: Detail[] = [
     { label: "App", value: app },
     { label: "Network", value: network },
+    ...(fee ? [{ label: "Network fee", value: `Up to ${fee.amount} ${fee.asset}` }] : []),
   ];
   const [first] = lines;
   if (lines.length === 1 && first.kind === "send") {
@@ -16,17 +23,18 @@ export function renderReview(view: Sheet, lines: Line[], network: string, app: s
       details([{ label: "To", value: shortAddress(first.to), full: first.to, mono: true }, ...context]),
     );
   } else {
-    view.title.textContent = "Approve this transaction";
-    view.body.append(el("div", { height: "16px" }), details([...lines.map(lineDetail), ...context]));
+    const messages = lines.flatMap((line) => (line.kind === "message" ? [line.text] : []));
+    const rest = lines.flatMap((line) => (line.kind === "message" ? [] : [lineDetail(line)]));
+    view.title.textContent = messages.length === 0 ? "Approve this transaction" : "Sign this message";
+    view.body.append(el("div", { height: "16px" }), ...messages.map(messageBox), details([...rest, ...context]));
   }
   view.body.append(caption("Cavos signs small amounts on its own. This one needs you."));
 }
 
-function lineDetail(line: Line): Detail {
+function lineDetail(line: Exclude<Line, { kind: "message" }>): Detail {
   if (line.kind === "send") {
     return { label: `Send ${line.amount} ${line.asset}`, value: shortAddress(line.to), full: line.to, mono: true };
   }
-  if (line.kind === "message") return { label: "Message", value: line.text };
   return line.target
     ? { label: line.text, value: shortAddress(line.target), full: line.target, mono: true }
     : { label: line.text, value: "" };

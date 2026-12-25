@@ -129,9 +129,9 @@ describe("vault client and host", () => {
 
   it("refuses a chain it does not know instead of opening another one", async () => {
     const { client, scopes, close } = setup();
-    const chain = "evm" as "solana";
+    const chain = "bitcoin" as "solana";
     const call = (client as unknown as { call(method: string, p: unknown): Promise<unknown> }).call.bind(client);
-    await expect(call("connect", { ...params, chain })).rejects.toThrow('unknown chain "evm"');
+    await expect(call("connect", { ...params, chain })).rejects.toThrow('unknown chain "bitcoin"');
     expect(scopes).toHaveLength(0);
     close();
   });

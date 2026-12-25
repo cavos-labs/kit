@@ -11,6 +11,7 @@ export default defineConfig([{
     "src/starknet.ts",
     "src/solana.ts",
     "src/stellar.ts",
+    "src/evm.ts",
     "src/vault/index.ts",
   ],
   format: ["cjs", "esm"],

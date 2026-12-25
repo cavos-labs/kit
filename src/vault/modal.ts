@@ -3,7 +3,7 @@ import { PasskeyPrf } from "../chains/stellar/PasskeyPrf";
 import type { PasskeyPrfProvider } from "../signer/PasskeyProvider";
 import { POPUP_READY, POPUP_RESULT, type PopupIntent, type PopupResult } from "./protocol";
 import type { Line } from "./policy";
-import { canTrackVisibility, hostOf, renderReview } from "./review";
+import { canTrackVisibility, hostOf, renderReview, type ReviewContext } from "./review";
 import { armableButton, button, el, setEnabled, sheet, type Armable, type Sheet } from "./ui";
 
 /** Approve fills in over this long once the modal is seen, so a click aimed at something else cannot land on it. */
@@ -39,8 +39,8 @@ export class VaultModal {
     private readonly setVisible: (visible: boolean) => void,
   ) {}
 
-  review(lines: Line[], network: string): Promise<boolean> {
-    return this.serial(() => this.showReview(lines, network));
+  review(lines: Line[], context: ReviewContext): Promise<boolean> {
+    return this.serial(() => this.showReview(lines, context));
   }
 
   consent(action: ConsentAction): Promise<boolean> {
@@ -76,9 +76,9 @@ export class VaultModal {
     this.setVisible(false);
   }
 
-  private async showReview(lines: Line[], network: string): Promise<boolean> {
+  private async showReview(lines: Line[], context: ReviewContext): Promise<boolean> {
     const view = await this.open();
-    renderReview(view, lines, network, hostOf(this.origin));
+    renderReview(view, lines, context, hostOf(this.origin));
     return new Promise((resolve) => {
       const reject = button("Reject", "secondary");
       let settled = false;

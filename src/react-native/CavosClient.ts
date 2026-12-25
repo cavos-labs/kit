@@ -25,6 +25,8 @@ export interface CavosClientConfig {
   redirectUri: string;
   backendUrl?: string;
   rpcUrl?: string;
+  /** EVM RPC endpoints by chain id. A network without one uses a public endpoint. */
+  evmRpcUrls?: Readonly<Record<number, string>>;
   /**
    * Restore the account on a new device by signing in, through the attested
    * Cavos enclave. `true` pins the enclave this package ships with.
@@ -129,6 +131,7 @@ export class CavosClient {
       ...(this.config.environment ? { environment: this.config.environment } : {}),
       ...(this.config.paymasterApiKey ? { paymasterApiKey: this.config.paymasterApiKey } : {}),
       ...(this.config.rpcUrl ? { rpcUrl: this.config.rpcUrl } : {}),
+      ...(this.config.evmRpcUrls ? { evmRpcUrls: this.config.evmRpcUrls } : {}),
       ...(this.config.minimumKeySecurity ? { minimumKeySecurity: this.config.minimumKeySecurity } : {}),
       ...(policy
         ? {

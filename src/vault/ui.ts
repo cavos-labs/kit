@@ -329,6 +329,30 @@ export function details(rows: Detail[]): HTMLDListElement {
   return list;
 }
 
+/** Text to sign, whole and exactly as it is. It scrolls inside, so it cannot push the buttons away. */
+export function messageBox(text: string): HTMLPreElement {
+  const box = el("pre", {
+    margin: "0 0 16px",
+    padding: "12px 14px",
+    maxHeight: "min(240px, 32vh)",
+    overflow: "auto",
+    overscrollBehavior: "contain",
+    whiteSpace: "pre-wrap",
+    overflowWrap: "anywhere",
+    borderRadius: "10px",
+    border: `1px solid ${HAIRLINE}`,
+    background: "rgba(255,255,255,0.08)",
+    color: WHITE,
+    fontFamily: "inherit",
+    fontSize: "13px",
+    lineHeight: "1.45",
+  }, text);
+  box.tabIndex = 0;
+  box.setAttribute("role", "region");
+  box.setAttribute("aria-label", "Message");
+  return box;
+}
+
 export function shortAddress(address: string): string {
   return address.length > 16 ? `${address.slice(0, 6)}…${address.slice(-6)}` : address;
 }

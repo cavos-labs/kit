@@ -4,6 +4,8 @@ import type { ConsentProof } from "../account/consent";
 import type { SocialRecoveryCredential } from "../recovery/SocialRecoveryCredential";
 import type { LoginVerifyRequest } from "../auth/enclaveLogin";
 import type { LoginStart } from "../auth/LoginHost";
+import type { EvmTransactionRequest } from "./parseEvm";
+import type { EvmTypedData } from "./parseEvmTypedData";
 import type { NativeChain } from "../secret/derive";
 
 export const VAULT_READY = "cavos-vault:ready";
@@ -53,7 +55,8 @@ export interface ConnectResult {
   address: string;
   /**
    * Null when this browser holds no key for the account yet. Ed25519 raw bytes
-   * on Solana and Stellar; the 32-byte stark public key on Starknet.
+   * on Solana and Stellar; the 32-byte stark public key on Starknet; the
+   * uncompressed secp256k1 key on EVM.
    */
   publicKey: Uint8Array | null;
   isNewAccount: boolean;
@@ -98,6 +101,12 @@ export interface VaultMethods {
     amount: string;
     paymasterApiKey: string;
   }): PrivacySubmission;
+  /** Returns the signed transaction, ready to broadcast. */
+  signEvmTransaction(params: { handle: string; transaction: EvmTransactionRequest }): string;
+  /** `chainId` is the network the page is on; the data must name the same one. */
+  signEvmTypedData(params: { handle: string; typedData: EvmTypedData; chainId: number }): string;
+  /** EIP-191 `personal_sign`. */
+  signEvmMessage(params: { handle: string; message: Uint8Array }): string;
   forget(params: { userId: string; appSalt: string }): void;
   /**
    * Sign a user in through the Cavos window the page opened for `request`.

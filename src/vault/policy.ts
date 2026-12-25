@@ -1,4 +1,5 @@
-import type { LimitChain, VaultLimit, VaultPolicy } from "./limits";
+import type { NativeChain } from "../secret/derive";
+import type { VaultLimit, VaultPolicy } from "./limits";
 
 export interface Spend {
   asset: string;
@@ -16,7 +17,7 @@ export type Line =
 
 export interface ParsedTx {
   /** Limits of any other chain do not apply. */
-  chain: LimitChain;
+  chain: NativeChain;
   spends: Spend[];
   lines: Line[];
   /** Signer changes, unknown programs: never inside a limit, so the app's over-limit rule decides. */
@@ -27,7 +28,7 @@ export interface ParsedTx {
 
 export type Decision = "sign" | "confirm" | "block";
 
-export function emptyParsed(chain: LimitChain): ParsedTx {
+export function emptyParsed(chain: NativeChain): ParsedTx {
   return { chain, spends: [], lines: [], flagged: false };
 }
 

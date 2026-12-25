@@ -25,8 +25,8 @@ const MAX_DEPTH = 32;
 
 /**
  * Check typed data and return a clean copy with one form for every value, so
- * what is shown is what is hashed. A value its type does not declare, or a
- * type nothing uses, is refused rather than ignored.
+ * what is shown is what is hashed. Values no type declares, and types nothing
+ * uses, are not part of the signature and are left out of the copy.
  */
 export function readEvmTypedData(raw: unknown, chainId: number): EvmTypedData {
   const input = record(raw, "typed data");
@@ -38,6 +38,7 @@ export function readEvmTypedData(raw: unknown, chainId: number): EvmTypedData {
   }
 
   const domain = record(input.domain, "typed data domain");
+  onlyKeys(domain, Object.keys(DOMAIN_FIELDS), "typed data domain");
   if (domain.chainId === undefined) throw new Error("kit/vault: this typed data names no network, so it could be used on any");
   const domainType = Object.keys(DOMAIN_FIELDS).filter((name) => domain[name] !== undefined).map((name) => ({ name, type: DOMAIN_FIELDS[name] }));
   const declared = own(types, "EIP712Domain") ? types.EIP712Domain : domainType;
@@ -47,9 +48,8 @@ export function readEvmTypedData(raw: unknown, chainId: number): EvmTypedData {
   const cleanDomain = reader.struct("EIP712Domain", domain, "domain");
   if (cleanDomain.chainId !== BigInt(evmNetwork(chainId).id)) throw new Error("kit/vault: this typed data is for another network");
   const message = reader.struct(primaryType, input.message, "message");
-  const unused = Object.keys(types).find((name) => name !== "EIP712Domain" && !reader.used.has(name));
-  if (unused) throw new Error(`kit/vault: typed data type "${unused}" is not used`);
-  return { types: { ...types, EIP712Domain: domainType }, primaryType, domain: cleanDomain, message };
+  const usedTypes = Object.fromEntries([...reader.used].map((name) => [name, types[name] ?? domainType]));
+  return { types: { ...usedTypes, EIP712Domain: domainType }, primaryType, domain: cleanDomain, message };
 }
 
 function readTypes(raw: unknown): EvmTypedData["types"] {
@@ -82,7 +82,6 @@ class ValueReader {
     this.used.add(type);
     const value = record(raw, `typed data ${path}`);
     const fields = this.types[type];
-    onlyKeys(value, fields.map((f) => f.name), `typed data ${path}`);
     const out: Record<string, unknown> = Object.create(null);
     for (const field of fields) out[field.name] = this.value(field.type, value[field.name], `${path}.${field.name}`);
     return out;

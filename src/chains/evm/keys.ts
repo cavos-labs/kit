@@ -31,6 +31,12 @@ export function evmKeyFromDek(dek: MasterDEK, appSalt: AppSalt): EvmPrivateKey {
   }
 }
 
+/** A seed from `deriveSeed(dek, "evm", ...)` as the key it is. The same bytes, not a copy. */
+export function evmKeyFromSeed(seed: Uint8Array): EvmPrivateKey {
+  if (!secp256k1.utils.isValidPrivateKey(seed)) throw new Error("kit/evm: not a valid private key");
+  return seed as EvmPrivateKey;
+}
+
 /** The account of `key`, checksummed (EIP-55). The same on every EVM network. */
 export function evmAddress(key: EvmPrivateKey): string {
   // The first byte only says the point is uncompressed.

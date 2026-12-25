@@ -1,5 +1,7 @@
+import { CavosEvm } from "./chains/evm/CavosEvm";
 import { CavosSolana } from "./chains/solana/CavosSolana";
 import { CavosStarknet } from "./chains/starknet/CavosStarknet";
+import type { EvmEnvironment } from "./chains/evm/networks";
 import type { SolanaRelayer } from "./chains/solana/SolanaRelayer";
 import { TollClient } from "./chains/solana/TollClient";
 import type { SolanaNetwork } from "./chains/solana/constants";
@@ -37,6 +39,11 @@ const SOLANA_ENV: Record<NetworkEnv, SolanaNetwork> = {
   mainnet: "solana-mainnet",
   testnet: "solana-devnet",
 };
+/** Every mainnet, or every testnet: one address, and each transaction names its chain id. */
+const EVM_ENV: Record<NetworkEnv, EvmEnvironment> = {
+  mainnet: "evm-mainnet",
+  testnet: "evm-testnet",
+};
 const STELLAR_ENV: Record<NetworkEnv, StellarNetwork> = {
   mainnet: "stellar-mainnet",
   testnet: "stellar-testnet",
@@ -51,7 +58,7 @@ const STELLAR_ENV: Record<NetworkEnv, StellarNetwork> = {
 export type ChainStatus = "undeployed" | "ready" | "needs-device-approval";
 
 /** A connected wallet: discriminated by `chain`, so `execute()` stays native. */
-export type CavosWallet = CavosStarknet | CavosSolana | CavosStellar;
+export type CavosWallet = CavosStarknet | CavosSolana | CavosStellar | CavosEvm;
 
 /**
  * Multi-chain session returned by `Cavos.connect` when multiple chains are configured.
@@ -128,7 +135,15 @@ export interface ConnectOptions {
    * `starknet_call` with "Method not found" — so this wins over `rpcUrl` for
    * the chain it names.
    */
-  rpcUrls?: Partial<Record<Chain, string>>;
+  rpcUrls?: Partial<Record<Exclude<Chain, "evm">, string>>;
+
+  // --- EVM-only ---
+  /**
+   * RPC endpoints by chain id, such as `{ 8453: "https://…" }`. Networks you
+   * leave out use a public endpoint, which is rate-limited: set your own in
+   * production.
+   */
+  evmRpcUrls?: Readonly<Record<number, string>>;
 
   // --- Starknet-only ---
   /** Cavos paymaster API key (sponsors deploy + execute). Required for Starknet. */
@@ -199,7 +214,7 @@ export type ConnectStatus = "undeployed" | "ready" | "needs-device-approval";
  * session it sends every chain's calls to one node, and the node that is wrong
  * answers "Method not found" rather than failing usefully.
  */
-function rpcFor(chain: Chain, opts: ConnectOptions): string | undefined {
+function rpcFor(chain: Exclude<Chain, "evm">, opts: ConnectOptions): string | undefined {
   const named = opts.rpcUrls?.[chain];
   if (named) return named;
   const configured = opts.chains ?? (opts.chain ? [opts.chain] : []);
@@ -292,6 +307,8 @@ async function connectSingleChain(chain: Chain, opts: SingleChainOptions): Promi
       return connectStellar(opts);
     case "starknet":
       return connectStarknet(opts);
+    case "evm":
+      return connectEvm(opts);
     default:
       return unknownChain(chain);
   }
@@ -372,6 +389,31 @@ async function connectStarknet(opts: SingleChainOptions): Promise<CavosWallet> {
     ...(opts.registry ? { registry: opts.registry } : {}),
     ...(opts.paymasterUrl ? { paymasterUrl: opts.paymasterUrl } : {}),
     ...(rpcFor('starknet', opts) ? { rpcUrl: rpcFor('starknet', opts)! } : {}),
+    ...(opts.socialRecovery ? { socialRecovery: opts.socialRecovery } : {}),
+    ...(opts.socialRecoveryCredential ? { credential: opts.socialRecoveryCredential } : {}),
+    ...(opts.passkeyPrf ? { passkey: opts.passkeyPrf } : {}),
+    ...(unwrapKey ? { factor: deviceFactorFromUnwrapKey(unwrapKey) } : {}),
+    ...(opts.wrapStore ? { wrapStore: opts.wrapStore } : {}),
+    ...(vault ? { vault } : {}),
+  });
+}
+
+async function connectEvm(opts: SingleChainOptions): Promise<CavosWallet> {
+  const keyId = `${opts.identity.userId}:${opts.appSalt}`;
+  const vault = vaultFor(opts);
+  const unwrapKey = vault
+    ? undefined
+    : opts.stellarDeviceKey ?? (opts.createStellarDeviceKey ? await opts.createStellarDeviceKey(keyId) : undefined);
+  return CavosEvm.connect({
+    network: EVM_ENV[opts.network],
+    identity: opts.identity,
+    appSalt: opts.appSalt,
+    ...(opts.auth ? { auth: opts.auth } : {}),
+    ...(opts.appId ? { appId: opts.appId } : {}),
+    ...(opts.environment ? { environment: opts.environment } : {}),
+    ...(opts.backendUrl ? { backendUrl: opts.backendUrl } : {}),
+    ...(opts.registry ? { registry: opts.registry } : {}),
+    ...(opts.evmRpcUrls ? { rpcUrls: opts.evmRpcUrls } : {}),
     ...(opts.socialRecovery ? { socialRecovery: opts.socialRecovery } : {}),
     ...(opts.socialRecoveryCredential ? { credential: opts.socialRecoveryCredential } : {}),
     ...(opts.passkeyPrf ? { passkey: opts.passkeyPrf } : {}),

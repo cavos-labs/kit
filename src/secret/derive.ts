@@ -4,10 +4,11 @@ import { sha256 } from "@noble/hashes/sha256";
 import { PublicKey } from "@solana/web3.js";
 import { StrKey } from "@stellar/stellar-sdk";
 import { starknetAddressFromSeed } from "../chains/starknet/keys";
+import { evmAddress, evmKeyFromDek, evmKeyFromSeed } from "../chains/evm/keys";
 import { utf8ToBytes } from "../crypto/encoding";
 import { parseMasterDEK, parseEd25519Seed, type MasterDEK, type Ed25519Seed } from "./dek";
 
-export const NATIVE_CHAINS = ["solana", "stellar", "starknet"] as const;
+export const NATIVE_CHAINS = ["solana", "stellar", "starknet", "evm"] as const;
 export type NativeChain = (typeof NATIVE_CHAINS)[number];
 
 /**
@@ -35,13 +36,22 @@ export function parseAppSalt(salt: string | Uint8Array): AppSalt {
   return salt.slice() as AppSalt;
 }
 
-const HKDF_INFO: Record<NativeChain, string> = {
+const HKDF_INFO: Record<Exclude<NativeChain, "evm">, string> = {
   solana: HKDF_SOLANA,
   stellar: HKDF_STELLAR,
   starknet: HKDF_STARKNET,
 };
 
+/** The 32 secret bytes a chain's key is made from. On EVM they are the private key itself. */
 export function deriveSeed(dek: MasterDEK, chain: NativeChain, appSalt: AppSalt): Ed25519Seed {
+  if (chain === "evm") {
+    const key = evmKeyFromDek(dek, appSalt);
+    try {
+      return parseEd25519Seed(key);
+    } finally {
+      key.fill(0);
+    }
+  }
   const info = HKDF_INFO[chain];
   // HKDF accepts an absent label, and would derive a key no chain owns.
   if (!info) throw new Error(`kit: unknown chain ${JSON.stringify(chain)}`);
@@ -74,6 +84,8 @@ export function nativeAddress(dek: MasterDEK, chain: NativeChain, appSalt: AppSa
         return stellarAddressFromSeed(seed);
       case "starknet":
         return starknetAddressFromSeed(seed);
+      case "evm":
+        return evmAddress(evmKeyFromSeed(seed));
       default:
         return unknownChain(chain);
     }

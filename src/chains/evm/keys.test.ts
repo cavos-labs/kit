@@ -3,8 +3,8 @@ import { bytesToHex as nobleHex } from "@noble/hashes/utils";
 import { getAddress } from "viem";
 import { privateKeyToAddress } from "viem/accounts";
 import { generateMasterDEK, parseMasterDEK } from "../../secret/dek";
-import { NATIVE_CHAINS, deriveSeed, parseAppSalt } from "../../secret/derive";
-import { checksumAddress, evmAddress, evmKeyFromDek, HKDF_EVM } from "./keys";
+import { NATIVE_CHAINS, deriveSeed, nativeAddress, parseAppSalt } from "../../secret/derive";
+import { checksumAddress, evmAddress, evmKeyFromDek, evmKeyFromSeed, HKDF_EVM } from "./keys";
 
 const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 
@@ -44,7 +44,17 @@ describe("EVM key", () => {
     const dek = parseMasterDEK(new Uint8Array(32).fill(0x11));
     const salt = parseAppSalt("app-salt");
     const key = nobleHex(evmKeyFromDek(dek, salt));
-    for (const chain of NATIVE_CHAINS) expect(nobleHex(deriveSeed(dek, chain, salt))).not.toBe(key);
+    for (const chain of NATIVE_CHAINS.filter((c) => c !== "evm")) expect(nobleHex(deriveSeed(dek, chain, salt))).not.toBe(key);
+  });
+});
+
+describe("EVM key as a chain seed", () => {
+  it("is the same key and address the rest of the kit derives", () => {
+    const [dek, salt, key, address] = VECTORS[0];
+    const seed = deriveSeed(parseMasterDEK(dek), "evm", parseAppSalt(salt));
+    expect(nobleHex(seed)).toBe(key);
+    expect(nativeAddress(parseMasterDEK(dek), "evm", parseAppSalt(salt))).toBe(address);
+    expect(() => evmKeyFromSeed(new Uint8Array(32))).toThrow("not a valid private key");
   });
 });
 

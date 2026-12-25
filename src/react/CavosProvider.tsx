@@ -108,7 +108,12 @@ export interface CavosConfig {
    * instead of `rpcUrl` once `chains` has more than one entry: one node cannot
    * serve them all, and the mismatched one answers "Method not found".
    */
-  rpcUrls?: Partial<Record<Chain, string>>;
+  rpcUrls?: Partial<Record<Exclude<Chain, 'evm'>, string>>;
+  /**
+   * EVM RPC endpoints by chain id, e.g. `{ 1: '…', 8453: '…' }`. Networks you
+   * leave out use a public endpoint, which is rate-limited.
+   */
+  evmRpcUrls?: Readonly<Record<number, string>>;
   /**
    * Where Toll lives, for `fee: { token }` — the user pays their own fee in a
    * token they already hold. Solana only. Omit it and that route is not offered.
@@ -217,7 +222,7 @@ export interface CavosContextValue {
   closeModal: () => void;
   isAuthenticated: boolean;
   user: UserInfo | null;
-  /** The currently selected chain ('starknet' | 'solana' | 'stellar'). */
+  /** The currently selected chain ('starknet' | 'solana' | 'stellar' | 'evm'). */
   chain: Chain;
   /** All configured chains for this session. */
   configuredChains: Chain[];
@@ -260,8 +265,8 @@ export interface CavosContextValue {
   /** Resolve identity from an OAuth callback (`?cavos_auth_code=…`) and deploy. */
   handleCallback: (callback: string) => Promise<void>;
   /**
-   * Execute a multicall signed by the account key (Starknet-only — on Solana /
-   * Stellar call `wallet.execute(...)` directly). Sponsored (gasless) by default;
+   * Execute a multicall signed by the account key (Starknet-only — on other
+   * chains call `wallet.execute(...)` directly). Sponsored (gasless) by default;
    * pass `{ sponsored: false }` to submit directly with the account paying its
    * own fee.
    */
@@ -811,6 +816,7 @@ export function CavosProvider({
         ...(cfg.authBackendUrl ? { backendUrl: cfg.authBackendUrl } : {}),
         ...(cfg.rpcUrl ? { rpcUrl: cfg.rpcUrl } : {}),
         ...(cfg.rpcUrls ? { rpcUrls: cfg.rpcUrls } : {}),
+        ...(cfg.evmRpcUrls ? { evmRpcUrls: cfg.evmRpcUrls } : {}),
         ...(cfg.tollUrl ? { tollUrl: cfg.tollUrl } : {}),
         ...(socialClient ? { socialRecovery: socialClient } : {}),
         ...(socialCredential ? { socialRecoveryCredential: socialCredential } : {}),
@@ -1086,7 +1092,7 @@ export function CavosProvider({
     if (!wallet) throw new Error('Not logged in');
     if (wallet.chain !== 'starknet') {
       throw new Error(
-        "kit: useCavos().execute(calls) is Starknet-only. On Solana/Stellar use the `wallet` handle: wallet.execute(amount, dest).",
+        "kit: useCavos().execute(calls) is Starknet-only. On other chains use the `wallet` handle, such as wallet.execute(amount, dest) on Solana or wallet.execute({ chainId, to, value }) on EVM.",
       );
     }
     // The wallet authorizes the device itself when the call needs it, and then
