@@ -10,7 +10,7 @@ describe("plain", () => {
 
   it.each([
     ["a boxed string", new String("x")],
-    ["wide numbers", new Uint16Array([256])],
+    ["another typed array", new Uint16Array(1)],
     ["a date", new Date()],
     ["a map", new Map()],
     ["a function", () => 1],
@@ -21,6 +21,6 @@ describe("plain", () => {
 
   it("takes only bytes to sign", () => {
     expect(bytes(Buffer.from([1]))).toHaveLength(1);
-    expect(() => bytes([256])).toThrow("malformed");
+    expect(() => bytes([1])).toThrow("malformed");
   });
 });

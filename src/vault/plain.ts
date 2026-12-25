@@ -1,8 +1,4 @@
-/**
- * A copy of what the page sent, made only of plain values. Structured clone
- * also delivers `new String("x")`, typed arrays of any width and the like,
- * which a check can read one way and the code that hashes them another.
- */
+/** A copy of what the page sent, made only of plain values. Anything else is refused. */
 export function plain<T>(value: T): T {
   return copy(value) as T;
 }
@@ -38,7 +34,7 @@ function copy(value: unknown): unknown {
   }
 }
 
-/** Bytes to sign. A list of numbers is not enough: each would be cut to 8 bits after it was read. */
+/** Bytes to sign. */
 export function bytes(value: unknown): Uint8Array {
   if (Object.prototype.toString.call(value) !== "[object Uint8Array]") throw malformed();
   return value as Uint8Array;

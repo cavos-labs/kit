@@ -87,7 +87,7 @@ describe("Starknet sponsored transactions", () => {
     expect(asked).toHaveLength(0);
   });
 
-  it("does not take a boxed or listed type name for another message", async () => {
+  it("refuses a type name that is not text", async () => {
     const { sign, asked } = await vault();
     for (const primaryType of [new String("OutsideExecution"), ["OutsideExecution"]]) {
       await expect(sign({ ...transfer("0x1"), primaryType } as unknown as TypedData)).rejects.toThrow("malformed");
@@ -160,7 +160,7 @@ describe("Starknet transactions the account pays for", () => {
     expect(ec.starkCurve.verify(new ec.starkCurve.Signature(BigInt(r), BigInt(s)), BigInt(expected).toString(16).padStart(64, "0"), key)).toBe(true);
   });
 
-  it("refuses numbers that would be signed as another field, and calls named by selector", async () => {
+  it("refuses numbers out of range, and calls named by selector", async () => {
     const { invoke, asked } = await vault(limits);
     const hidden = details(1n) as unknown as { resourceBounds: Record<string, unknown> };
     hidden.resourceBounds.l2_gas = bound(0n, (10n ** 9n << 128n) + 10n ** 13n);

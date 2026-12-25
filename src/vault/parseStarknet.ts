@@ -192,7 +192,6 @@ export function readStarknetCalls(calls: Call[]): (StarknetCall & { entrypoint: 
 
 /** The most a transaction can cost, in STRK's smallest unit. It counts as spent: a page picks these numbers. */
 export function maxStarknetFee({ resourceBounds, tip }: Pick<V3InvocationsSignerDetails, "resourceBounds" | "tip">): bigint {
-  // starknet.js packs these into shared words unchecked, so a larger one would be signed as another field.
   const uint = (value: unknown, bits: bigint) => {
     const number = BigInt(felt(value));
     if (number >> bits) throw new Error("kit/vault: malformed Starknet transaction");
