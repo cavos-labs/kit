@@ -1,4 +1,4 @@
-import { ec, hash, num, typedData as typed, type Call, type InvocationsSignerDetails, type TypedData } from "starknet";
+import { ec, hash, num, transaction, typedData as typed, type Call, type InvocationsSignerDetails, type TypedData } from "starknet";
 import { starknetSpendFromSeed } from "../chains/starknet/nativeConnect";
 import { parseEd25519Seed } from "../secret/dek";
 import { everyoneSignedIn, outsideExecution } from "./fixtures";
@@ -87,6 +87,28 @@ describe("Starknet sponsored transactions", () => {
     expect(asked).toHaveLength(0);
   });
 
+  it("does not take a boxed or listed type name for another message", async () => {
+    const { sign, asked } = await vault();
+    for (const primaryType of [new String("OutsideExecution"), ["OutsideExecution"]]) {
+      await expect(sign({ ...transfer("0x1"), primaryType } as unknown as TypedData)).rejects.toThrow("malformed");
+    }
+    expect(asked).toHaveLength(0);
+  });
+
+  it("shows a typed message whole, without fields the signature leaves out", async () => {
+    const { sign, asked } = await vault();
+    const data = {
+      types: { StarknetDomain: [{ name: "name", type: "shortstring" }, { name: "chainId", type: "shortstring" }], Order: [{ name: "sell", type: "felt" }] },
+      primaryType: "Order",
+      domain: { name: "Market", chainId: "SN_SEPOLIA", revision: "1", note: "unsigned" },
+      message: { sell: "0x5", note: "unsigned" },
+    };
+    await expect(sign(data as unknown as TypedData)).rejects.toThrow("rejected");
+    const [line] = asked[0].lines as { kind: string; text: string }[];
+    expect(line.kind).toBe("message");
+    expect(JSON.parse(line.text)).toEqual({ domain: { name: "Market", chainId: "SN_SEPOLIA" }, type: "Order", message: { sell: "0x5" } });
+  });
+
   it("holds the daily limit when the page opens the vault many times", async () => {
     const ledger = memoryLedger();
     const vaults = await Promise.all(Array.from({ length: 10 }, () => vault({ ...limits, overLimit: "block" }, ledger)));
@@ -120,6 +142,32 @@ describe("Starknet transactions the account pays for", () => {
     await expect(invoke([], details(10n ** 15n))).rejects.toThrow("rejected");
     await expect(invoke([], details(0n, 10n ** 12n))).rejects.toThrow("rejected");
     expect(asked[0].fee).toEqual({ amount: "1000000.000000000000001", asset: "STRK" });
+  });
+
+  it("signs the transaction the network checks", async () => {
+    const { invoke } = await vault(limits);
+    const calls = [send(["0x666", "0x1", "0x0"])];
+    const signed = details(1n);
+    const [r, s] = await invoke(calls, signed);
+    const expected = hash.calculateInvokeTransactionHash({
+      ...signed,
+      senderAddress: me,
+      compiledCalldata: transaction.getExecuteCalldata(calls, "1"),
+      nonceDataAvailabilityMode: 0,
+      feeDataAvailabilityMode: 0,
+    } as unknown as Parameters<typeof hash.calculateInvokeTransactionHash>[0]);
+    const key = ec.starkCurve.getPublicKey(spend.privateKey(), false);
+    expect(ec.starkCurve.verify(new ec.starkCurve.Signature(BigInt(r), BigInt(s)), BigInt(expected).toString(16).padStart(64, "0"), key)).toBe(true);
+  });
+
+  it("refuses numbers that would be signed as another field, and calls named by selector", async () => {
+    const { invoke, asked } = await vault(limits);
+    const hidden = details(1n) as unknown as { resourceBounds: Record<string, unknown> };
+    hidden.resourceBounds.l2_gas = bound(0n, (10n ** 9n << 128n) + 10n ** 13n);
+    await expect(invoke([], hidden as never)).rejects.toThrow("malformed");
+    await expect(invoke([], details(1n, 1n << 64n))).rejects.toThrow("malformed");
+    await expect(invoke([{ ...send([]), entrypoint: TRANSFER }], details(1n))).rejects.toThrow("malformed");
+    expect(asked).toHaveLength(0);
   });
 
   it("reads nested arguments as the network will", async () => {

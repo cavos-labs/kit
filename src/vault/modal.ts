@@ -278,6 +278,9 @@ function viewportReady(): Promise<void> {
 const MIN_WIDTH = 240;
 const MIN_HEIGHT = 280;
 
+/** The page can move the frame under a still cursor, so a click only counts once the cursor has been in it this long. */
+const SETTLE_MS = 500;
+
 /**
  * Arms a button only while the whole sheet is on screen in a frame of a usable
  * size. The page owns the frame, so it could shrink or clip it down to the
@@ -304,8 +307,22 @@ function guard(sheet: Element, target: Armable): () => void {
   );
   observer.observe(sheet);
   window.addEventListener("resize", sync);
+  let entered = performance.now();
+  const onOver = (event: PointerEvent) => {
+    if (event.relatedTarget === null) entered = performance.now();
+  };
+  const onClick = (event: Event) => {
+    const mouse = (event as PointerEvent).pointerType === "mouse";
+    if (!mouse || !target.node.contains(event.target as Node) || performance.now() - entered >= SETTLE_MS) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  document.addEventListener("pointerover", onOver, true);
+  document.addEventListener("click", onClick, true);
   return () => {
     observer.disconnect();
     window.removeEventListener("resize", sync);
+    document.removeEventListener("pointerover", onOver, true);
+    document.removeEventListener("click", onClick, true);
   };
 }

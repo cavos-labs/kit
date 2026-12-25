@@ -1,4 +1,4 @@
-import type { Line } from "./policy";
+import { formatUnits, parseUnits, type Line } from "./policy";
 import { amountHero, caption, details, el, messageBox, quietTitle, type Detail, type Sheet } from "./ui";
 
 export interface ReviewContext {
@@ -27,10 +27,25 @@ export function renderReview(view: Sheet, lines: Line[], { network, fee }: Revie
     const rest = lines.flatMap((line) => (line.kind === "message" ? [] : [lineDetail(line)]));
     view.title.textContent = messages.length === 0 ? "Approve this transaction" : "Sign this message";
     // What it does goes above the text itself, where it is read first.
-    view.body.append(el("div", { height: "16px" }), details(rest), ...messages.map(messageBox), details(context));
+    view.body.append(el("div", { height: "16px" }), details([...sendTotals(lines), ...rest]), ...messages.map(messageBox), details(context));
   }
   view.body.append(caption("Cavos signs small amounts on its own. This one needs you."));
 }
+
+/** What leaves in all, first: in a long list the largest send could sit below the fold. */
+function sendTotals(lines: Line[]): Detail[] {
+  const sends = lines.flatMap((line) => (line.kind === "send" ? [line] : []));
+  if (sends.length < 2) return [];
+  const sums = new Map<string, bigint>();
+  for (const { asset, amount } of sends) {
+    if (/^\d+(\.\d+)?$/.test(amount)) sums.set(asset, (sums.get(asset) ?? 0n) + parseUnits(amount, TOTAL_DECIMALS));
+  }
+  const value = [...sums].map(([asset, sum]) => `${formatUnits(sum, TOTAL_DECIMALS)} ${asset}`).join(", ");
+  return [{ label: `${sends.length} payments, in total`, value, stacked: true }];
+}
+
+/** More than any asset has. */
+const TOTAL_DECIMALS = 40;
 
 function lineDetail(line: Exclude<Line, { kind: "message" }>): Detail {
   if (line.kind === "send") {

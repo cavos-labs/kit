@@ -121,7 +121,9 @@ export function armableButton(label: string): Armable {
   node.append(base, fill);
 
   let sweep: Animation | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const disarm = () => {
+    clearTimeout(timer);
     sweep?.cancel();
     fill.style.clipPath = "inset(0 100% 0 0)";
     node.dataset.rest = unarmed;
@@ -135,17 +137,17 @@ export function armableButton(label: string): Armable {
     disarm,
     arm(ms) {
       disarm();
-      sweep = fill.animate([{ clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0% 0 0)" }], {
-        duration: reducedMotion() ? 1 : ms,
-        easing: "linear",
-      });
-      sweep.onfinish = () => {
+      // Without motion the wait is the same: it is there to protect, not to decorate.
+      if (!reducedMotion()) {
+        sweep = fill.animate([{ clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0% 0 0)" }], { duration: ms, easing: "linear" });
+      }
+      timer = setTimeout(() => {
         fill.style.clipPath = "inset(0 0 0 0)";
         node.dataset.rest = WHITE;
         node.style.background = WHITE;
         node.disabled = false;
         node.style.cursor = "pointer";
-      };
+      }, ms);
     },
   };
 }

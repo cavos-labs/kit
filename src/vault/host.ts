@@ -57,6 +57,7 @@ import { STRICT_POLICY, type VaultPolicy } from "./limits";
 import { evaluate, totals, type Line, type ParsedTx } from "./policy";
 import { idbSessions, type SessionStore } from "./session";
 import type { ReviewContext } from "./review";
+import { bytes, plain } from "./plain";
 import { createSignIns, type SignIns } from "./signIns";
 import {
   SIGN_IN_REQUIRED,
@@ -374,6 +375,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
   const methods: { [M in VaultMethod]: (params: VaultParams<M>) => Promise<unknown> } = {
     connect,
     async signSolanaTransaction({ handle, message }) {
+      bytes(message);
       if (consentPrefix.every((byte, i) => message[i] === byte)) {
         throw new Error("kit/vault: refusing to sign a consent message as a transaction");
       }
@@ -394,13 +396,13 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     async signStellarAuthEntry({ handle, preimage }) {
       const acct = account(handle);
       const signer = requireKey(acct.stellar);
-      const parsed = parseStellarAuthEntry(preimage);
+      const parsed = parseStellarAuthEntry(bytes(preimage));
       const network = stellarNetworkNameFromId(stellarAuthNetworkId(preimage));
       return authorizeAndSign(acct, parsed, async () => network, () => signer.signAuthEntry(preimage));
     },
     async signMessage({ handle, message }) {
       const acct = account(handle);
-      return requireKey(acct.solana ?? acct.stellar).signMessage(message);
+      return requireKey(acct.solana ?? acct.stellar).signMessage(bytes(message));
     },
     async signStarknetTypedData({ handle, typedData, accountAddress }) {
       const acct = account(handle);
@@ -418,7 +420,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
       const sign = async () =>
         toFelts(
           await signer.signTransaction(
-            read.map(({ to, selector, calldata }) => ({ contractAddress: to, entrypoint: selector, calldata })),
+            read.map(({ to, entrypoint, calldata }) => ({ contractAddress: to, entrypoint, calldata })),
             // Cavos accounts are Cairo 1. The older layout would encode other calls than the ones shown.
             { ...details, cairoVersion: "1" },
           ),
@@ -446,8 +448,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     async signEvmMessage({ handle, message }) {
       const acct = account(handle);
       const signer = requireKey(acct.evm);
-      if (!(message instanceof Uint8Array)) throw new Error("kit/vault: message must be bytes");
-      const parsed = parseEvmMessage(message, acct.address, deps.origin);
+      const parsed = parseEvmMessage(bytes(message), acct.address, deps.origin);
       return authorizeAndSign(acct, parsed, async () => "Any EVM network", () => signer.signMessage(message));
     },
     async privacyStatus({ handle, token }) {
@@ -531,7 +532,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     },
   };
 
-  return (request) => (methods[request.method] as (params: unknown) => Promise<unknown>)(request.params);
+  return async (request) => (methods[request.method] as (params: unknown) => Promise<unknown>)(plain(request.params));
 }
 
 /**

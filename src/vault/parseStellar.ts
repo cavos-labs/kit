@@ -1,11 +1,17 @@
-import { Address, FeeBumpTransaction, TransactionBuilder, extractBaseAddress, xdr, type Asset } from "@stellar/stellar-sdk";
-import { emptyParsed, flag, parseUnits, type ParsedTx } from "./policy";
+import { Address, FeeBumpTransaction, TransactionBuilder, extractBaseAddress, scValToNative, xdr, type Asset, type Memo } from "@stellar/stellar-sdk";
+import { visible } from "./parseEvmMessage";
+import { emptyParsed, flag, formatUnits, parseUnits, type ParsedTx } from "./policy";
 
-const QUIET_OPS = new Set(["changeTrust", "manageData", "endSponsoringFutureReserves"]);
+const QUIET_OPS = new Set(["changeTrust", "endSponsoringFutureReserves"]);
+
+/** Data entries the kit itself writes when it sets an account up. */
+const KIT_DATA = /^cv:/;
+
+/** 0.01 XLM. A fee up to this is not counted, so an app without an XLM limit can still sign small transactions. */
+const QUIET_FEE = 100_000n;
 
 const OP_LABELS: Record<string, string> = {
   setOptions: "Change the account's signers or thresholds",
-  accountMerge: "Close the account and move its balance",
   bumpSequence: "Change the account's sequence number",
   beginSponsoringFutureReserves: "Pay reserves for another account",
 };
@@ -39,12 +45,49 @@ export function parseStellarTransaction(
         break;
       case "invokeHostFunction":
         readHostFunction(parsed, op.func);
+        for (const entry of op.auth ?? []) {
+          // The transaction's own signature authorises these. The others carry one of their own.
+          if (entry.credentials().switch() !== xdr.SorobanCredentialsType.sorobanCredentialsSourceAccount()) continue;
+          for (const sub of entry.rootInvocation().subInvocations()) readInvocation(parsed, sub);
+        }
+        break;
+      case "accountMerge":
+        flag(parsed, "Close the account and send its whole balance", op.destination);
+        break;
+      case "pathPaymentStrictSend":
+        flag(parsed, `Swap ${trimAmount(op.sendAmount)} ${assetCode(op.sendAsset)} and send at least ${trimAmount(op.destMin)} ${assetCode(op.destAsset)}`, op.destination);
+        break;
+      case "pathPaymentStrictReceive":
+        flag(parsed, `Swap up to ${trimAmount(op.sendMax)} ${assetCode(op.sendAsset)} and send ${trimAmount(op.destAmount)} ${assetCode(op.destAsset)}`, op.destination);
+        break;
+      case "manageData":
+        if (signIn(tx, op.name)) flag(parsed, `Sign in to ${visible(op.name.slice(0, -SIGN_IN.length))}`);
+        else if (!KIT_DATA.test(op.name) || !op.value) flag(parsed, `${op.value ? "Write" : "Delete"} the account's data entry "${visible(op.name)}"`);
         break;
       default:
         if (!QUIET_OPS.has(op.type)) flag(parsed, OP_LABELS[op.type] ?? `Stellar operation ${op.type}`);
     }
   }
+  const memo = memoText(tx.memo);
+  if (memo) parsed.lines.push({ kind: "action", text: `With the memo "${visible(memo)}"` });
+  const fee = BigInt(tx.fee);
+  if (extractBaseAddress(tx.source) === account && fee > QUIET_FEE) {
+    parsed.spends.push({ asset: "XLM", amount: fee, decimals: 7 });
+    parsed.fee = { amount: formatUnits(fee, 7), asset: "XLM" };
+  }
   return parsed;
+}
+
+const SIGN_IN = " auth";
+
+/** A SEP-10 challenge: it can never run, and signing it logs the user in to the service it names. */
+function signIn(tx: { sequence: string }, name: string): boolean {
+  return tx.sequence === "0" && name.endsWith(SIGN_IN);
+}
+
+function memoText({ type, value }: Memo): string | null {
+  if (type === "none" || value === null || value === undefined) return null;
+  return typeof value === "string" ? value : Buffer.from(value).toString(type === "text" ? "utf8" : "hex");
 }
 
 export function parseStellarAuthEntry(preimageXdr: Uint8Array): ParsedTx {
@@ -62,7 +105,7 @@ function readInvocation(parsed: ParsedTx, invocation: xdr.SorobanAuthorizedInvoc
   const fn = invocation.function();
   if (fn.switch() === xdr.SorobanAuthorizedFunctionType.sorobanAuthorizedFunctionTypeContractFn()) {
     const call = fn.contractFn();
-    readContractCall(parsed, call.contractAddress(), call.functionName().toString());
+    readContractCall(parsed, call);
   } else {
     flag(parsed, "Deploy a contract");
   }
@@ -75,11 +118,21 @@ function readHostFunction(parsed: ParsedTx, func: xdr.HostFunction): void {
     return;
   }
   const call = func.invokeContract();
-  readContractCall(parsed, call.contractAddress(), call.functionName().toString());
+  readContractCall(parsed, call);
 }
 
-function readContractCall(parsed: ParsedTx, address: xdr.ScAddress, method: string): void {
-  flag(parsed, `Call ${method}`, Address.fromScAddress(address).toString());
+function readContractCall(parsed: ParsedTx, call: xdr.InvokeContractArgs): void {
+  const args = call.args().map(argument).join(", ");
+  flag(parsed, `Call ${visible(call.functionName().toString())}${args ? ` with ${args}` : ""}`, Address.fromScAddress(call.contractAddress()).toString());
+}
+
+function argument(value: xdr.ScVal): string {
+  try {
+    const text = JSON.stringify(scValToNative(value), (_key, field) => (typeof field === "bigint" ? field.toString() : field));
+    return visible(text ?? "nothing").replace(/^"|"$/g, "");
+  } catch {
+    return value.toXDR("hex");
+  }
 }
 
 function assetId(asset: Asset): string {
