@@ -26,18 +26,19 @@ export function renderReview(view: Sheet, lines: Line[], { network, fee }: Revie
     const messages = lines.flatMap((line) => (line.kind === "message" ? [line.text] : []));
     const rest = lines.flatMap((line) => (line.kind === "message" ? [] : [lineDetail(line)]));
     view.title.textContent = messages.length === 0 ? "Approve this transaction" : "Sign this message";
-    view.body.append(el("div", { height: "16px" }), ...messages.map(messageBox), details([...rest, ...context]));
+    // What it does goes above the text itself, where it is read first.
+    view.body.append(el("div", { height: "16px" }), details(rest), ...messages.map(messageBox), details(context));
   }
   view.body.append(caption("Cavos signs small amounts on its own. This one needs you."));
 }
 
 function lineDetail(line: Exclude<Line, { kind: "message" }>): Detail {
   if (line.kind === "send") {
-    return { label: `Send ${line.amount} ${line.asset}`, value: shortAddress(line.to), full: line.to, mono: true };
+    return { label: `Send ${line.amount} ${line.asset}`, value: shortAddress(line.to), full: line.to, mono: true, stacked: true };
   }
   return line.target
-    ? { label: line.text, value: shortAddress(line.target), full: line.target, mono: true }
-    : { label: line.text, value: "" };
+    ? { label: line.text, value: shortAddress(line.target), full: line.target, mono: true, stacked: true }
+    : { label: line.text, value: "", stacked: true };
 }
 
 export function hostOf(origin: string): string {

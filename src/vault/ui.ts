@@ -207,7 +207,7 @@ export function sheet(options: { overlay: boolean }): Sheet {
     maxHeight: "100%",
     overflowY: "auto",
     boxSizing: "border-box",
-    padding: mobile ? "24px 20px calc(20px + env(safe-area-inset-bottom))" : "28px",
+    padding: mobile ? "24px 20px 0" : "28px 28px 0",
     borderRadius: mobile ? "20px 20px 0 0" : options.overlay ? "18px" : "0",
     // A faint light from the top right, as on the Cavos demo; flat indigo reads as a sticker.
     background: `radial-gradient(420px 220px at 88% -12%, rgba(255,255,255,0.16), transparent 62%), ${INDIGO}`,
@@ -239,7 +239,17 @@ export function sheet(options: { overlay: boolean }): Sheet {
   title.id = `${id}-title`;
   const body = el("div", { fontSize: "15px", lineHeight: "1.5", color: SOFT, letterSpacing: "-0.006em" });
   body.id = `${id}-body`;
-  const actions = el("div", { display: "flex", flexDirection: "column", gap: "8px", marginTop: "28px" });
+  // Stays in view when the content is taller than the screen, which scrolls behind it.
+  const actions = el("div", {
+    position: "sticky",
+    bottom: "0",
+    display: "flex",
+    flexDirection: "column",
+    gap: "8px",
+    marginTop: "12px",
+    padding: mobile ? "16px 0 calc(20px + env(safe-area-inset-bottom))" : "16px 0 28px",
+    background: INDIGO,
+  });
   inner.append(header, title, body, actions);
   card.append(inner);
   root.append(card);
@@ -297,6 +307,8 @@ export interface Detail {
   /** Shown on hover and selectable in full, when `value` is shortened. */
   full?: string;
   mono?: boolean;
+  /** For a label that is a sentence: it takes the whole width, with the value under it. */
+  stacked?: boolean;
 }
 
 /** Label and value pairs separated by hairlines, no box. */
@@ -305,9 +317,10 @@ export function details(rows: Detail[]): HTMLDListElement {
   for (const row of rows) {
     const line = el("div", {
       display: "flex",
+      flexDirection: row.stacked ? "column" : "row",
       justifyContent: "space-between",
-      alignItems: "baseline",
-      gap: "16px",
+      alignItems: row.stacked ? "stretch" : "baseline",
+      gap: row.stacked ? "4px" : "16px",
       padding: "12px 0",
       borderTop: `1px solid ${HAIRLINE}`,
     });
@@ -317,13 +330,17 @@ export function details(rows: Detail[]): HTMLDListElement {
       fontFamily: row.mono ? MONO : "inherit",
       fontWeight: "500",
       color: WHITE,
-      textAlign: "right",
+      textAlign: row.stacked ? "left" : "right",
       minWidth: "0",
       overflowWrap: "anywhere",
       userSelect: "all",
     }, row.value);
     if (row.full) value.title = row.full;
-    line.append(el("dt", { fontSize: "14px", color: SOFT, flexShrink: "0" }, row.label), value);
+    const label = el("dt", row.stacked
+      ? { fontSize: "15px", fontWeight: "500", color: WHITE, overflowWrap: "anywhere" }
+      : { fontSize: "14px", color: SOFT, flexShrink: "0" }, row.label);
+    line.append(label);
+    if (row.value) line.append(value);
     list.append(line);
   }
   return list;
