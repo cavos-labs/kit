@@ -4,7 +4,7 @@ import { createSocialRecoveryCredential, type SocialRecoveryCredential } from ".
 
 export interface HeldSignIn {
   token: string;
-  /** Lets the enclave restore a wallet. Only until the page reloads: the key is never stored. */
+  /** Lets the enclave restore a wallet. Only until the page reloads. */
   proof?: { credential: SocialRecoveryCredential; key: WebCryptoLoginKey };
 }
 

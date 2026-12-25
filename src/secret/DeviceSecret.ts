@@ -5,7 +5,7 @@ import {
   type AppSalt,
   type NativeChain,
 } from "./derive";
-import { chainSlot, openSlot, sharedSlot } from "./localWraps";
+import { chainSlot, findDek, sharedSlot } from "./localWraps";
 import { parseWrappedDEK, type WrappedDEK } from "./wrap";
 
 /** New device, no local wrap, and nothing that can restore one. */
@@ -54,8 +54,8 @@ export interface EnclaveDekPort {
     recipientSec1: Uint8Array;
   }): Promise<WrappedDEK>;
   /**
-   * Passkey path: the DEK is HKDF of the PRF, not a random secret stored on
-   * the server. When this returns a DEK, ensure derives the address from it.
+   * The DEK for a chain the user has no account on yet, when a factor already
+   * holds one. Null lets ensure create a random DEK.
    */
   mintDek?(params: {
     credential: SocialRecoveryCredential;
@@ -106,21 +106,18 @@ export async function ensureEnclave(input: EnclaveEnsureInput): Promise<ReadySec
   const { userId, appSalt, chains, factor, recovery, registry, store, credential } = input;
   if (chains.length === 0) throw new Error("kit/secret: ensure needs a chain");
   const primary = chains[0];
-  const ownSlot = chainSlot(userId, primary);
+  const ownSlot = chainSlot(userId, primary, appSalt);
 
   const registered = await lookupAny(registry, userId, chains);
-  const own = await openSlot(store, ownSlot, factor.unwrap);
-  const shared = await openSlot(store, sharedSlot(userId), factor.unwrap);
-  // A shared wrap that opens may be the only way into another chain's address,
-  // so it is never replaced, even when it is not this chain's.
-  let sharedInUse = shared !== null;
-
-  const local = registered
-    ? [own, shared].find((held) => held && nativeAddress(held.dek, registered.chain, appSalt) === registered.address)
-    : (shared ?? own);
-  for (const held of [own, shared]) {
-    if (held && held !== local) zeroize(held.dek);
-  }
+  // Another chain's address may depend on the wrap that is there, whether or
+  // not it opens now, so it is never replaced.
+  let sharedInUse = (await store.get(sharedSlot(userId))) !== null;
+  const local = await findDek(
+    { store, userId, appSalt },
+    primary,
+    factor.unwrap,
+    (held) => !registered || nativeAddress(held, registered.chain, appSalt) === registered.address,
+  );
   let wrap: WrappedDEK | null = local?.wrap ?? null;
   let dek: MasterDEK | null = local?.dek ?? null;
 
@@ -172,6 +169,7 @@ export async function ensureEnclave(input: EnclaveEnsureInput): Promise<ReadySec
   const claimed = await registry.claim(userId, primary, address);
   if (claimed.address !== address) {
     zeroize(dek);
+    await store.clear(ownSlot);
     return recoverAt(claimed.address, false);
   }
   // Before sealing: if that fails, the next chain must still find this DEK.

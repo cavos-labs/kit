@@ -19,6 +19,7 @@ import { HttpWalletRegistry } from "../registry/HttpWalletRegistry";
 import type { ResolveNativeInput } from "../secret/nativeAccount";
 import { zeroize, type MasterDEK } from "../secret/dek";
 import { NATIVE_CHAINS, unknownChain } from "../secret/derive";
+import { withAccountLock } from "../secret/accountLock";
 import { eraseLocalAccount } from "../secret/erase";
 import { readLocalDek, type LocalDekInput } from "../secret/localDek";
 import { addPasskey } from "../secret/PasskeyDekPort";
@@ -28,19 +29,23 @@ import type { PasskeyPrfProvider } from "../signer/PasskeyProvider";
 import { bigIntTo32Bytes, utf8ToBytes } from "../crypto/encoding";
 import { solanaNetworkName, starknetNetworkName, stellarNetworkName, stellarNetworkNameFromId } from "./network";
 import { VersionedMessage } from "@solana/web3.js";
-import { Signer, stark, type Signature } from "starknet";
+import { Signer, stark, type Signature, type V3InvocationsSignerDetails } from "starknet";
 import { xdr } from "@stellar/stellar-sdk";
 import {
+  addStarknetFee,
   isQueryVersion,
+  maxStarknetFee,
   parseStarknetCalls,
   parseStarknetPrivacy,
   parseStarknetTypedData,
-  selectorOf,
+  readStarknetCalls,
+  readStarknetTypedData,
   type StarknetPrivacyOperation,
 } from "./parseStarknet";
 import { createGatekeeper, parseIdentitySettings, NO_IDENTITY, type IdentitySettings } from "./identity";
 import type { JwksLoader } from "./idToken";
 import { createFrameLogin, type FrameLogin } from "./login/frame";
+import { isLoginProvider } from "./login/offer";
 import { idbLedger, type SpendLedger } from "./ledger";
 import { VaultModal } from "./modal";
 import { parseEvmTransaction, readEvmTransaction } from "./parseEvm";
@@ -68,7 +73,12 @@ import {
 type NativeBase = Omit<ResolveNativeInput, "chain" | "importSpend" | "loadPersisted">;
 
 export interface VaultHandlerDeps {
+  /** As the page names it: the app's UUID or its `cav_…` id. */
   appId: string;
+  /** The app's UUID, which the backend writes into every sign-in it starts. */
+  appUuid?: string;
+  /** Only sign-ins the vault itself completed open a wallet, never one the page hands over. */
+  vaultLogin?: boolean;
   /** The embedding page, as the browser reports it. */
   origin: string;
   backendUrl: string;
@@ -138,16 +148,22 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
   const login = createLoginHost(enclaveLogin);
   const gate = createGatekeeper({
     appId: deps.appId,
+    ...(deps.appUuid ? { appUuid: deps.appUuid } : {}),
+    ...(deps.vaultLogin ? { vaultLogin: true } : {}),
     backendUrl: deps.backendUrl,
     settings: deps.identity,
     sessions: deps.sessions,
     ...(deps.loadKeys ? { loadKeys: deps.loadKeys } : {}),
   });
   const queues = new Map<string, Promise<unknown>>();
+  /** The accounts whose deletion the user confirmed in this vault. */
+  const deletable = new Set<string>();
+  const locked = <T>(userId: string, run: () => Promise<T>) => withAccountLock(`${scope}|${userId}`, run);
   const signIns = deps.signIns ?? createSignIns(deps.appId);
 
   function connectedChain(userId: string, appSalt: string) {
-    return NATIVE_CHAINS.find((c) => accounts.get(`${c}:${userId}:${appSalt}`)?.address);
+    const open = NATIVE_CHAINS.filter((chain) => accounts.has(`${chain}:${userId}:${appSalt}`));
+    return open.find((chain) => accounts.get(`${chain}:${userId}:${appSalt}`)![chain]) ?? open[0];
   }
 
   async function connect(params: ConnectParams): Promise<ConnectResult> {
@@ -233,7 +249,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     return found;
   }
 
-  /** One signature per user at a time: the daily total is read, checked and recorded as one step. */
+  /** One request per user at a time in this frame. */
   function exclusive<T>(key: string, run: () => Promise<T>): Promise<T> {
     const next = (queues.get(key) ?? Promise.resolve()).then(run, run);
     queues.set(key, next.catch(() => undefined));
@@ -246,26 +262,34 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     network: () => Promise<string>,
     sign: () => Promise<T>,
   ): Promise<T> {
-    const ledgerKey = `${scope}|${acct.userId}`;
-    return exclusive(ledgerKey, async () => {
-      const spent = new Map<string, bigint>();
-      for (const asset of totals(parsed.spends).keys()) {
-        spent.set(asset, await deps.ledger.spentToday(ledgerKey, ledgerAsset(parsed, asset)));
-      }
-      const decision = evaluate(parsed, spent, deps.policy);
-      if (decision === "block") throw new Error("kit/vault: this app's policy does not allow this transaction");
-      if (decision === "confirm" && !(await deps.confirm(parsed.lines, { network: await network(), ...(parsed.fee ? { fee: parsed.fee } : {}) }))) {
-        throw new Error("kit/vault: the user rejected this transaction");
-      }
-      const signature = await sign();
-      // The daily limit caps what is signed without asking; what the user approved does not use it up.
-      if (decision === "sign") {
+    // An app has two ids; one daily total covers both.
+    const ledgerKey = `${deps.appUuid ?? scope}|${acct.userId}`;
+    // The page can open this vault in several frames and tabs, so the total is
+    // read, checked, signed for and recorded as one step across all of them.
+    const withinLimits = () =>
+      withAccountLock(`spent:${ledgerKey}`, async () => {
+        const spent = new Map<string, bigint>();
+        for (const asset of totals(parsed.spends).keys()) {
+          spent.set(asset, await deps.ledger.spentToday(ledgerKey, ledgerAsset(parsed, asset)));
+        }
+        const decision = evaluate(parsed, spent, deps.policy);
+        if (decision !== "sign") return { decision };
+        const signature = await sign();
+        // The daily limit caps what is signed without asking; what the user approves does not use it up.
         await deps.ledger.record(
           ledgerKey,
           parsed.spends.map((spend) => ({ ...spend, asset: ledgerAsset(parsed, spend.asset) })),
         );
+        return { decision, signature };
+      });
+    return exclusive(ledgerKey, async () => {
+      const result = await withinLimits();
+      if (result.decision === "sign") return result.signature;
+      if (result.decision === "block") throw new Error("kit/vault: this app's policy does not allow this transaction");
+      if (!(await deps.confirm(parsed.lines, { network: await network(), ...(parsed.fee ? { fee: parsed.fee } : {}) }))) {
+        throw new Error("kit/vault: the user rejected this transaction");
       }
-      return signature;
+      return sign();
     });
   }
 
@@ -312,6 +336,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     const chain = connectedChain(userId, appSalt);
     if (!chain) throw new Error("kit/vault: connect a wallet first");
     if (!(await deps.consent(action))) throw new Error("kit/vault: the user cancelled");
+    if (action === "delete_account") deletable.add(`${userId}:${appSalt}`);
     const { address } = accounts.get(`${chain}:${userId}:${appSalt}`)!;
     let dek: MasterDEK;
     try {
@@ -339,6 +364,9 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
 
   async function erase({ userId, appSalt }: VaultParams<"erase">): Promise<void> {
     if (!connectedChain(userId, appSalt)) throw new Error(SIGN_IN_REQUIRED);
+    // Kits before 0.8 ask for this after the deletion the user confirmed here.
+    // On its own it would let a page destroy a wallet.
+    if (!deletable.delete(`${userId}:${appSalt}`)) throw new Error("kit/vault: the user has not confirmed deleting this account");
     for (const chain of NATIVE_CHAINS) accounts.delete(`${chain}:${userId}:${appSalt}`);
     await eraseLocalAccount({ userId, appSalt, keyScope: scope });
   }
@@ -377,25 +405,28 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     async signStarknetTypedData({ handle, typedData, accountAddress }) {
       const acct = account(handle);
       const signer = new Signer(requireKey(acct.starknet).privateKey());
-      const network = starknetNetworkName(typedData.domain.chainId);
-      return authorizeAndSign(acct, parseStarknetTypedData(typedData, accountAddress), async () => network, async () =>
-        toFelts(await signer.signMessage(typedData, accountAddress)),
+      const data = readStarknetTypedData(typedData);
+      const network = starknetNetworkName(data.domain.chainId);
+      return authorizeAndSign(acct, parseStarknetTypedData(data, accountAddress), async () => network, async () =>
+        toFelts(await signer.signMessage(data, accountAddress)),
       );
     },
     async signStarknetInvoke({ handle, calls, details }) {
       const acct = account(handle);
       const signer = new Signer(requireKey(acct.starknet).privateKey());
-      const sign = async () => toFelts(await signer.signTransaction(calls, details));
+      const read = readStarknetCalls(calls);
+      const sign = async () =>
+        toFelts(
+          await signer.signTransaction(
+            read.map(({ to, selector, calldata }) => ({ contractAddress: to, entrypoint: selector, calldata })),
+            // Cavos accounts are Cairo 1. The older layout would encode other calls than the ones shown.
+            { ...details, cairoVersion: "1" },
+          ),
+        );
       if (isQueryVersion(details.version)) return sign();
       const network = starknetNetworkName(details.chainId);
-      const parsed = parseStarknetCalls(
-        calls.map((call) => ({
-          to: call.contractAddress,
-          selector: selectorOf(call.entrypoint),
-          calldata: ((call.calldata ?? []) as unknown[]).map(String),
-        })),
-        details.walletAddress,
-      );
+      const parsed = parseStarknetCalls(read, details.walletAddress);
+      addStarknetFee(parsed, maxStarknetFee(details as V3InvocationsSignerDetails));
       return authorizeAndSign(acct, parsed, async () => network, sign);
     },
     async signEvmTransaction({ handle, transaction }) {
@@ -439,6 +470,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     },
     async signIn({ provider, request }) {
       if (!deps.windowLogin) throw new Error("kit/vault: this vault cannot open a sign-in window");
+      if (!isLoginProvider(provider)) throw new Error("kit/vault: unknown sign-in provider");
       const { key, result } = await deps.windowLogin.run(provider, request);
       if (result.kind === "refused") throw new Error("kit/vault: the sign-in was cancelled");
       const token =
@@ -451,6 +483,8 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     },
     loginStart: () => login.start(),
     async loginVerify(request) {
+      // Email has no other way in: the user types its code in the app.
+      if (deps.vaultLogin && request.provider !== "email") throw new Error(`${SIGN_IN_REQUIRED} (this app signs in through the Cavos window)`);
       const token = await login.verify(request);
       await gate.signedIn(token);
       return token;
@@ -466,15 +500,17 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     consent,
     async deleteAccount(params) {
       const { client, challenge, proof } = await consented(params, "delete_account");
-      await client.deleteAccount(challenge, proof);
-      await erase(params);
+      await locked(params.userId, async () => {
+        await client.deleteAccount(challenge, proof);
+        await erase(params);
+      });
     },
     async setRecovery({ enabled, ...params }) {
       const { client, challenge, proof } = await consented(params, enabled ? "enable_recovery" : "disable_recovery");
       if (!proof) throw new Error("kit/vault: this device does not hold the wallet key");
       await client.setRecovery(enabled, challenge, proof);
     },
-    erase,
+    erase: (params) => locked(params.userId, () => erase(params)),
     async enrollPasskey({ userId, appSalt, userName, environment, authToken }) {
       const chain = connectedChain(userId, appSalt);
       if (!chain) throw new Error("kit/vault: connect a wallet before adding a passkey");
@@ -601,6 +637,8 @@ export function startVaultHost(opts: VaultHostOptions): void {
     window.addEventListener("message", (message) => windowLogin.onMessage(message));
     const handle = createVaultHandler({
       appId,
+      ...(app.uuid ? { appUuid: app.uuid } : {}),
+      vaultLogin: app.vaultLogin,
       origin: event.origin,
       windowLogin,
       signIns: createSignIns(appId, tabStorage()),
@@ -644,6 +682,8 @@ async function collectLogin(backendUrl: string, mailbox: string): Promise<string
 }
 
 interface AppSettings {
+  uuid?: string;
+  vaultLogin: boolean;
   /** Null when the app registered none. */
   origins: string[] | null;
   policy: VaultPolicy;
@@ -653,20 +693,24 @@ interface AppSettings {
 
 const NO_PRIVACY = () => undefined;
 
+const UNKNOWN_APP: AppSettings = { vaultLogin: true, origins: [], policy: STRICT_POLICY, identity: NO_IDENTITY, privacy: NO_PRIVACY };
+
 async function loadApp(policyUrl: string, appId: string): Promise<AppSettings> {
-  if (!appId) return { origins: [], policy: STRICT_POLICY, identity: NO_IDENTITY, privacy: NO_PRIVACY };
+  if (!appId) return UNKNOWN_APP;
   try {
     const res = await fetch(`${policyUrl}?app_id=${encodeURIComponent(appId)}`);
-    if (!res.ok) return { origins: [], policy: STRICT_POLICY, identity: NO_IDENTITY, privacy: NO_PRIVACY };
-    const body = (await res.json()) as { origins?: string[] | null; policy?: VaultPolicy; identity?: unknown; privacy?: unknown };
+    if (!res.ok) return UNKNOWN_APP;
+    const body = (await res.json()) as { appId?: unknown; vaultLogin?: unknown; origins?: string[] | null; policy?: VaultPolicy; identity?: unknown; privacy?: unknown };
     return {
+      ...(typeof body.appId === "string" ? { uuid: body.appId } : {}),
+      vaultLogin: body.vaultLogin === true,
       origins: body.origins ?? null,
       policy: body.policy ?? STRICT_POLICY,
       identity: parseIdentitySettings(body.identity),
       privacy: privacySettings(body.privacy),
     };
   } catch {
-    return { origins: [], policy: STRICT_POLICY, identity: NO_IDENTITY, privacy: NO_PRIVACY };
+    return UNKNOWN_APP;
   }
 }
 

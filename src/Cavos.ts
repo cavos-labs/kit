@@ -185,7 +185,7 @@ export interface ConnectOptions {
   createStellarDeviceKey?: (keyId: string) => Promise<DeviceUnwrapKey>;
 
   /**
-   * Where this device keeps the Solana and Starknet account key, wrapped to its
+   * Where this device keeps the account key of the native chains, wrapped to its
    * device key. Defaults to IndexedDB in the browser; React Native passes the
    * platform store.
    */

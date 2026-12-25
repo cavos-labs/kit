@@ -14,7 +14,7 @@ export async function resolveNativeEvm(
   return resolveNative<EvmSpend>({
     ...input,
     chain: "evm",
-    loadPersisted: input.loadPersisted ?? (() => loadFromWraps("evm", input, evmSpendFromSeed)),
+    loadPersisted: input.loadPersisted ?? ((_keyId, claim) => loadFromWraps("evm", input, evmSpendFromSeed, claim)),
     importSpend: input.importSpend ?? (async (seed) => evmSpendFromSeed(seed)),
   });
 }

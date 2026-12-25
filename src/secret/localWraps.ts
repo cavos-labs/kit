@@ -1,5 +1,5 @@
-import type { MasterDEK } from "./dek";
-import type { NativeChain } from "./derive";
+import { zeroize, type MasterDEK } from "./dek";
+import { NATIVE_CHAINS, type AppSalt, type NativeChain } from "./derive";
 import type { DeviceFactor, WrapStore } from "./DeviceSecret";
 import type { WrappedDEK } from "./wrap";
 
@@ -8,46 +8,56 @@ import type { WrappedDEK } from "./wrap";
  *
  * Every chain derives from one DEK, kept in the shared slot, which is also the
  * only slot older versions know. Those versions could create two DEKs for one
- * user, so each chain also keeps the wrap that opens its own address. Writing
- * one chain's wrap can then never destroy another's.
+ * user, so each chain also keeps the wrap that opens its own address. The app
+ * salt is part of that slot because each salt has its own device key.
  */
-const CHAINS: Record<NativeChain, true> = { solana: true, stellar: true, starknet: true, evm: true };
-
 export const sharedSlot = (userId: string): string => userId;
-export const chainSlot = (userId: string, chain: NativeChain): string => `${chain}|${userId}`;
+export const chainSlot = (userId: string, chain: NativeChain, appSalt: AppSalt): string =>
+  `${chain}|${Buffer.from(appSalt.subarray(0, 8)).toString("hex")}|${userId}`;
 
-const allSlots = (userId: string): string[] => [
-  sharedSlot(userId),
-  ...(Object.keys(CHAINS) as NativeChain[]).map((chain) => chainSlot(userId, chain)),
-];
+export interface LocalWraps {
+  store: WrapStore;
+  userId: string;
+  appSalt: AppSalt;
+}
 
-export interface OpenedWrap {
+export interface HeldDek {
+  slot: string;
   wrap: WrappedDEK;
   dek: MasterDEK;
 }
 
-/** A slot's wrap, opened. Null when it is empty or this device's key does not open it. */
-export async function openSlot(
-  store: WrapStore,
-  slot: string,
-  unwrap: DeviceFactor["unwrap"],
-): Promise<OpenedWrap | null> {
-  const wrap = await store.get(slot);
-  if (!wrap) return null;
-  try {
-    return { wrap, dek: await unwrap(wrap) };
-  } catch {
-    return null;
-  }
+/** `first`'s own slot, then the shared one, then the other chains'. */
+function slotsOf({ userId, appSalt }: LocalWraps, first?: NativeChain): string[] {
+  const chains = first ? [first, ...NATIVE_CHAINS.filter((chain) => chain !== first)] : [...NATIVE_CHAINS];
+  const [own, ...others] = chains.map((chain) => chainSlot(userId, chain, appSalt));
+  return [own, sharedSlot(userId), ...others];
 }
 
-export async function holdsAnyWrap(store: WrapStore, userId: string): Promise<boolean> {
-  for (const slot of allSlots(userId)) {
-    if (await store.get(slot)) return true;
+/** The first DEK held here that `accept` takes. The caller zeroizes it. */
+export async function findDek(
+  wraps: LocalWraps,
+  chain: NativeChain,
+  unwrap: DeviceFactor["unwrap"],
+  accept: (dek: MasterDEK) => boolean,
+): Promise<HeldDek | null> {
+  for (const slot of slotsOf(wraps, chain)) {
+    const wrap = await wraps.store.get(slot);
+    const dek = wrap && (await unwrap(wrap).catch(() => null));
+    if (!wrap || !dek) continue;
+    if (accept(dek)) return { slot, wrap, dek };
+    zeroize(dek);
+  }
+  return null;
+}
+
+export async function holdsAnyWrap(wraps: LocalWraps): Promise<boolean> {
+  for (const slot of slotsOf(wraps)) {
+    if (await wraps.store.get(slot)) return true;
   }
   return false;
 }
 
-export async function clearAllWraps(store: WrapStore, userId: string): Promise<void> {
-  for (const slot of allSlots(userId)) await store.clear(slot);
+export async function clearAllWraps(wraps: LocalWraps): Promise<void> {
+  for (const slot of slotsOf(wraps)) await wraps.store.clear(slot);
 }

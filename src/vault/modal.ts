@@ -100,12 +100,7 @@ export class VaultModal {
       const approve = armableButton("Approve");
       view.actions.append(approve.node, reject);
       approve.node.onclick = () => void finish(true);
-      // Where the browser can tell (Intersection Observer v2), Approve arms only
-      // while the page is not covering or fading the frame. Elsewhere (Safari)
-      // it cannot, and the arming delay is the only guard against a click aimed
-      // at something else.
-      if (canTrackVisibility()) unguard = guard(view.card, approve);
-      else approve.arm(ARM_MS);
+      unguard = guard(view.card, approve);
     });
   }
 
@@ -160,7 +155,7 @@ export class VaultModal {
       confirm.node.onclick = () => void finish(true);
 
       let armed = false;
-      let visible = !canTrackVisibility();
+      let visible = false;
       const sync = () => {
         const ready = visible && (!typed || typed.value.trim().toLowerCase() === "delete");
         if (ready === armed) return;
@@ -169,23 +164,19 @@ export class VaultModal {
         else confirm.disarm();
       };
       if (typed) typed.oninput = sync;
-      if (canTrackVisibility()) {
-        unguard = guard(view.card, {
-          node: confirm.node,
-          arm: () => {
-            visible = true;
-            armed = false;
-            sync();
-          },
-          disarm: () => {
-            visible = false;
-            armed = false;
-            confirm.disarm();
-          },
-        });
-      } else {
-        sync();
-      }
+      unguard = guard(view.card, {
+        node: confirm.node,
+        arm: () => {
+          visible = true;
+          armed = false;
+          sync();
+        },
+        disarm: () => {
+          visible = false;
+          armed = false;
+          confirm.disarm();
+        },
+      });
     });
   }
 
@@ -283,22 +274,38 @@ function viewportReady(): Promise<void> {
   });
 }
 
+/** Smaller than this, the frame cannot show what is being approved next to the button. */
+const MIN_WIDTH = 240;
+const MIN_HEIGHT = 280;
+
 /**
- * Arms Approve only while the modal is actually on screen: covering or fading
- * the frame from the embedding page disarms it and the fill starts over.
+ * Arms a button only while the whole sheet is on screen in a frame of a usable
+ * size. The page owns the frame, so it could shrink or clip it down to the
+ * button. Where the browser can tell (Intersection Observer v2, not Safari),
+ * covering or fading the frame disarms it too.
  */
-function guard(target: Element, approve: Armable): () => void {
-  let visible = false;
+function guard(sheet: Element, target: Armable): () => void {
+  let armed = false;
+  let seen = false;
+  const sync = () => {
+    const now = seen && window.innerWidth >= MIN_WIDTH && window.innerHeight >= MIN_HEIGHT;
+    if (now === armed) return;
+    armed = now;
+    if (armed) target.arm(ARM_MS);
+    else target.disarm();
+  };
   const observer = new IntersectionObserver(
-    ([entry]) => {
-      const now = (entry as IntersectionObserverEntry & { isVisible?: boolean }).isVisible === true;
-      if (now === visible) return;
-      visible = now;
-      if (visible) approve.arm(ARM_MS);
-      else approve.disarm();
+    (entries) => {
+      const entry = entries[entries.length - 1] as IntersectionObserverEntry & { isVisible?: boolean };
+      seen = entry.intersectionRatio >= 0.98 && entry.isVisible !== false;
+      sync();
     },
-    { threshold: [0], trackVisibility: true, delay: 100 } as IntersectionObserverInit,
+    { threshold: [0, 0.5, 0.9, 0.98, 1], ...(canTrackVisibility() ? { trackVisibility: true, delay: 100 } : {}) } as IntersectionObserverInit,
   );
-  observer.observe(target);
-  return () => observer.disconnect();
+  observer.observe(sheet);
+  window.addEventListener("resize", sync);
+  return () => {
+    observer.disconnect();
+    window.removeEventListener("resize", sync);
+  };
 }

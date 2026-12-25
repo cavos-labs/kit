@@ -1,5 +1,6 @@
 import "fake-indexeddb/auto";
 import { LocalDeviceUnwrapKey } from "../chains/stellar/DeviceUnwrapKey";
+import { resolveNativeEvm } from "../chains/evm/nativeConnect";
 import { resolveNativeSolana } from "../chains/solana/nativeConnect";
 import { resolveNativeStarknet } from "../chains/starknet/nativeConnect";
 import { resolveNativeStellar } from "../chains/stellar/nativeConnect";
@@ -8,6 +9,9 @@ import { InMemoryWalletRegistry } from "../registry/WalletRegistry";
 import { generateMasterDEK, parseMasterDEK, type MasterDEK } from "./dek";
 import { nativeAddress, parseAppSalt, type NativeChain } from "./derive";
 import type { DeviceFactor, EnclaveDekPort, WrapStore } from "./DeviceSecret";
+import type { ResolveNativeInput } from "./nativeAccount";
+import { chainSlot } from "./localWraps";
+import { wrapDek } from "./passkeyWrap";
 import { deviceFactorFromUnwrapKey } from "./factor";
 import { wrapDekToSec1, type WrappedDEK } from "./wrap";
 
@@ -60,6 +64,7 @@ class User {
     solana: new InMemoryWalletRegistry(),
     stellar: new InMemoryWalletRegistry(),
     starknet: new InMemoryWalletRegistry(),
+    evm: new InMemoryWalletRegistry(),
   };
   constructor(readonly id: string) {}
 
@@ -75,7 +80,7 @@ class Device {
   readonly store = new MemoryStore();
   readonly factor: DeviceFactor = deviceFactorFromUnwrapKey(LocalDeviceUnwrapKey.generate());
 
-  connect(user: User, chain: NativeChain) {
+  connect(user: User, chain: NativeChain, more: Partial<ResolveNativeInput> = {}) {
     const input = {
       identity: { userId: user.id },
       appSalt,
@@ -86,10 +91,12 @@ class Device {
       store: this.store,
       // Control keys persist per browser, so each device needs its own scope.
       keyScope: this.scope,
-    };
+      ...more,
+    } as Parameters<typeof resolveNativeSolana>[0];
     if (chain === "solana") return resolveNativeSolana(input);
     if (chain === "stellar") return resolveNativeStellar(input);
-    return resolveNativeStarknet(input);
+    if (chain === "evm") return resolveNativeEvm(input as Parameters<typeof resolveNativeEvm>[0]);
+    return resolveNativeStarknet(input as Parameters<typeof resolveNativeStarknet>[0]);
   }
   private readonly scope = `device-${Math.random()}`;
 
@@ -98,7 +105,7 @@ class Device {
   }
 }
 
-const CHAINS: NativeChain[] = ["solana", "stellar", "starknet"];
+const CHAINS: NativeChain[] = ["solana", "stellar", "starknet", "evm"];
 let nextUser = 0;
 const newUser = () => new User(`user-${nextUser++}`);
 const addresses = (wallets: { address: string }[]) => wallets.map((wallet) => wallet.address);
@@ -111,7 +118,7 @@ describe("one master secret per user", () => {
 
     const dek = await device.sharedDek(user);
     expect(addresses(wallets)).toEqual(CHAINS.map((chain) => nativeAddress(dek, chain, salt)));
-    expect(wallets.map((wallet) => wallet.isNewAccount)).toEqual([true, true, true]);
+    expect(wallets.map((wallet) => wallet.isNewAccount)).toEqual([true, true, true, true]);
     for (const sealed of user.enclave.records.values()) expect(sealed).toEqual(dek);
   });
 
@@ -219,5 +226,126 @@ describe("users who already have two secrets", () => {
       store: device.store,
     });
     expect(native).toEqual({ address: registered.starknet, spend: null, isNewAccount: false });
+  });
+});
+
+/** An app that recovers with a passkey, or with nothing at all. */
+describe("a chain added without the enclave", () => {
+  const without = { recovery: undefined, credential: undefined };
+
+  function passkeyOf(user: User) {
+    const prf = new Uint8Array(32).fill(7);
+    const wraps: { credentialId: Uint8Array; wrap: ReturnType<typeof wrapDek> }[] = [];
+    let declined = false;
+    return {
+      backUp: (dek: MasterDEK) => wraps.push({ credentialId: new Uint8Array([1]), wrap: wrapDek(dek, prf, { appId: "app", userId: user.id }) }),
+      decline: () => (declined = true),
+      input: {
+        ...without,
+        appId: "app",
+        passkeyWraps: { list: async () => wraps, save: async () => undefined },
+        passkey: {
+          enroll: async () => ({ credentialId: new Uint8Array([1]) }),
+          getSecret: async () => {
+            if (declined) throw new Error("cancelled");
+            return prf.slice();
+          },
+        },
+      } as Partial<ResolveNativeInput>,
+    };
+  }
+
+  it.each(["evm", "starknet"] as const)("registers the %s address before showing it, so no other device can take its place", async (chain) => {
+    const user = newUser();
+    const first = new Device();
+    await first.connect(user, "solana", without);
+    const opened = await first.connect(user, chain, without);
+    expect(opened).toMatchObject({ address: await user.registered(chain), isNewAccount: true });
+
+    const second = await new Device().connect(user, chain, without);
+    expect(second).toEqual({ address: opened.address, spend: null, isNewAccount: false });
+    expect(await first.connect(user, chain, without)).toMatchObject({ address: opened.address, isNewAccount: false });
+  });
+
+  it("shows no address when it cannot be registered", async () => {
+    const user = newUser();
+    const device = new Device();
+    await device.connect(user, "solana", without);
+    user.registries.evm.register = async () => {
+      throw new Error("offline");
+    };
+    await expect(device.connect(user, "evm", without)).rejects.toThrow("offline");
+  });
+
+  it("opens a chain first used on a new device with the secret the passkey backs up", async () => {
+    const user = newUser();
+    const passkey = passkeyOf(user);
+    const first = new Device();
+    await first.connect(user, "solana", passkey.input);
+    const dek = await first.sharedDek(user);
+    passkey.backUp(dek);
+
+    const evm = await new Device().connect(user, "evm", passkey.input);
+    expect(evm.address).toBe(nativeAddress(dek, "evm", salt));
+    expect((await new Device().connect(user, "evm", passkey.input)).spend?.address()).toBe(evm.address);
+  });
+
+  it("creates no second secret when the user declines the passkey", async () => {
+    const user = newUser();
+    const passkey = passkeyOf(user);
+    const first = new Device();
+    await first.connect(user, "solana", passkey.input);
+    passkey.backUp(await first.sharedDek(user));
+    passkey.decline();
+    await expect(new Device().connect(user, "evm", passkey.input)).rejects.toThrow("confirm with your passkey");
+    expect(await user.registered("evm")).toBeUndefined();
+  });
+
+  it("never replaces a stored secret it could not open", async () => {
+    const user = newUser();
+    const device = new Device();
+    const starknet = await device.connect(user, "starknet", without);
+    const busy: DeviceFactor = {
+      ...device.factor,
+      unwrap: async () => {
+        throw new Error("keystore busy");
+      },
+    };
+    await expect(device.connect(user, "evm", { ...without, factor: busy })).rejects.toThrow("keystore busy");
+    expect((await device.connect(user, "starknet", without)).spend?.address()).toBe(starknet.address);
+    expect((await device.connect(user, "evm", without)).spend?.address()).toBe(await user.registered("evm"));
+  });
+
+  it("keeps the secrets of two app salts apart", async () => {
+    const user = newUser();
+    const device = new Device();
+    const mine = await device.connect(user, "starknet", without);
+    const elsewhere = { registry: new InMemoryWalletRegistry(), appSalt: "other", factor: deviceFactorFromUnwrapKey(LocalDeviceUnwrapKey.generate()) };
+    for (let visit = 0; visit < 2; visit++) await device.connect(user, "starknet", { ...without, ...elsewhere });
+    expect((await device.connect(user, "starknet", without)).spend?.address()).toBe(mine.address);
+  });
+
+  it("drops the secret that lost its address, so it is not shown with Cavos unreachable", async () => {
+    const user = newUser();
+    const device = new Device();
+    const winner = nativeAddress(generateMasterDEK(), "evm", salt);
+    const registry = user.registries.evm;
+    const register = registry.register.bind(registry);
+    registry.register = async (params) => {
+      await register({ ...params, address: winner });
+      return register(params);
+    };
+    expect(await device.connect(user, "evm", without)).toMatchObject({ address: winner, spend: null });
+    expect(device.store.rows.has(chainSlot(user.id, "evm", salt))).toBe(false);
+  });
+
+  it("finds a secret that is only in another chain's slot", async () => {
+    const user = newUser();
+    const device = new Device();
+    const [a, b] = [generateMasterDEK(), generateMasterDEK()];
+    await user.register("starknet", nativeAddress(a, "starknet", salt));
+    device.store.rows.set(chainSlot(user.id, "solana", salt), device.factor.wrap(a));
+    device.store.rows.set(user.id, device.factor.wrap(b));
+    expect((await device.connect(user, "starknet", without)).spend?.address()).toBe(nativeAddress(a, "starknet", salt));
   });
 });

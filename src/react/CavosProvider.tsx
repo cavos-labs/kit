@@ -1121,8 +1121,9 @@ export function CavosProvider({
    * Add a passkey that restores the wallet on a new device, with one gesture.
    *
    * Success means a copy of the DEK is stored under the passkey. A passkey that
-   * merely exists would restore nothing on the next device. Every chain in the
-   * session derives from the same DEK, so one passkey covers them all.
+   * merely exists would restore nothing on the next device. It covers
+   * every chain that derives from this DEK: all of them, except for accounts
+   * that older versions gave two.
    */
   const enrollPasskeyDefault = useCallback(async () => {
     if (!session || !identity) throw new Error('Not logged in');

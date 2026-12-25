@@ -60,7 +60,7 @@ export interface EvmFee {
   gas: bigint;
   maxFeePerGas: bigint;
   maxPriorityFeePerGas: bigint;
-  /** The most the network can charge, in wei of its native asset. Rollups add a small data fee of their own. */
+  /** The most the network can charge for gas, in wei of its native asset. Rollups add a small data fee of their own. */
   max: bigint;
 }
 
@@ -110,6 +110,16 @@ export class EvmBroadcastUnknownError extends Error {
 /** Public endpoints spread requests over nodes that take a moment to agree. */
 const NONCE_MEMORY_MS = 60_000;
 const RECEIPT_POLL_MS = 1_500;
+
+/**
+ * The tip is always paid in full and an endpoint suggests it, so a dishonest
+ * one could spend the balance on it. An app that needs more sets it itself.
+ */
+function highestTip(chainId: number): bigint {
+  return (/^(ETH|BNB|.*BTC.*)$/i.test(evmNetwork(chainId).symbol) ? 30n : 10_000n) * 10n ** 9n;
+}
+
+const min = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 
 /**
  * The user's account on every EVM network: one key and one address, with no
@@ -254,7 +264,7 @@ export class CavosEvm {
     });
   }
 
-  /** What `execute` would pay at most. */
+  /** The fee limit `execute` would set. */
   async estimateFee(call: EvmCall, opts: EvmExecuteOptions = {}): Promise<EvmFee> {
     const rpc = this.rpc(call.chainId);
     const [{ maxFeePerGas, maxPriorityFeePerGas }, gas] = await Promise.all([this.feePerGas(rpc, opts), opts.gas ?? this.estimateGas(rpc, call)]);
@@ -378,7 +388,7 @@ export class CavosEvm {
     if (maxFeePerGas !== undefined && maxPriorityFeePerGas !== undefined) return { maxFeePerGas, maxPriorityFeePerGas };
     const block = await rpc.request<{ baseFeePerGas?: Hex }>("eth_getBlockByNumber", ["latest", false]);
     const baseFee = BigInt(block.baseFeePerGas ?? "0x0");
-    const suggested = maxPriorityFeePerGas ?? (await this.suggestedTip(rpc, baseFee));
+    const suggested = maxPriorityFeePerGas ?? min(await this.suggestedTip(rpc, baseFee), highestTip(rpc.chainId));
     // Twice the base fee outlasts six full blocks. Only what is used is paid.
     const max = maxFeePerGas ?? baseFee * 2n + suggested;
     return { maxFeePerGas: max, maxPriorityFeePerGas: suggested > max ? max : suggested };

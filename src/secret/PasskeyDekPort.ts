@@ -13,11 +13,26 @@ export interface PasskeyRecovery {
 }
 
 /**
- * A passkey restores an account; it never creates one. A new account gets a
- * random DEK like any other, and each passkey the user adds stores a copy of
- * it encrypted under its PRF.
+ * A new account gets a random DEK like any other, and each passkey the user
+ * adds stores a copy of it encrypted under its PRF.
  */
 export function toPasskeyDekPort(input: PasskeyRecovery): EnclaveDekPort {
+  const open = async (stored: Awaited<ReturnType<PasskeyWrapStore["list"]>>): Promise<MasterDEK> => {
+    const prf = await passkeySecret(input.passkey, stored.length === 1 ? stored[0].credentialId : undefined);
+    try {
+      // With several passkeys, the one that opens is the one the user chose.
+      for (const { wrap } of stored) {
+        try {
+          return unwrapDek(wrap, prf, input.owner);
+        } catch {
+          // Sealed under another passkey.
+        }
+      }
+      throw new Error(PASSKEY_DOES_NOT_OPEN);
+    } finally {
+      zeroize(prf);
+    }
+  };
   return {
     async lookupDek() {
       return null;
@@ -29,20 +44,12 @@ export function toPasskeyDekPort(input: PasskeyRecovery): EnclaveDekPort {
       const stored = await input.wraps.list(input.owner.userId);
       // No passkey was ever added: do not ask for one.
       if (stored.length === 0) throw new Error(NO_WRAP_SOURCE);
-      const prf = await passkeySecret(input.passkey, stored.length === 1 ? stored[0].credentialId : undefined);
-      try {
-        // With several passkeys, the one that opens is the one the user chose.
-        for (const { wrap } of stored) {
-          try {
-            return unwrapDek(wrap, prf, input.owner);
-          } catch {
-            // Sealed under another passkey.
-          }
-        }
-        throw new Error(PASSKEY_DOES_NOT_OPEN);
-      } finally {
-        zeroize(prf);
-      }
+      return open(stored);
+    },
+    async mintDek() {
+      // A new chain must use the DEK the passkey backs up, not one it does not.
+      const stored = await input.wraps.list(input.owner.userId);
+      return stored.length === 0 ? null : open(stored);
     },
     async wrapDekToFactor() {
       throw new Error(PASSKEY_DOES_NOT_OPEN);

@@ -216,11 +216,20 @@ describe("vault client and host", () => {
     close();
   });
 
-  it("erases only an account that is open", async () => {
-    const { client, close } = setup();
+  it("erases an account only after the user confirmed deleting it, and once", async () => {
+    const { client, consent, close } = setup();
     await expect(client.erase("u1", "salt")).rejects.toThrow(SIGN_IN_REQUIRED);
     await client.connectSolana(params);
+    await expect(client.erase("u1", "salt")).rejects.toThrow("not confirmed");
+    const challenge = challengeFor("delete_account");
+    consent.answer = false;
+    await expect(client.consent({ userId: "u1", appSalt: "salt", challenge })).rejects.toThrow("cancelled");
+    await expect(client.erase("u1", "salt")).rejects.toThrow("not confirmed");
+    consent.answer = true;
+    await client.consent({ userId: "u1", appSalt: "salt", challenge });
     await expect(client.erase("u1", "salt")).resolves.toBeUndefined();
+    await client.connectSolana(params);
+    await expect(client.erase("u1", "salt")).rejects.toThrow("not confirmed");
     close();
   });
 

@@ -10,19 +10,12 @@ export function toEnclaveDekPort(
 ): EnclaveDekPort {
   return {
     async lookupDek(params) {
-      const subject = readTokenSubject(params.credential.idToken);
-      try {
-        const row = await client.lookupDekEnrollment({
-          provider: params.credential.provider,
-          subject,
-          idToken: params.credential.idToken,
-        });
-        return row ? { address: row.wallet_address } : null;
-      } catch {
-        // Production still answers this GET with wallet_address only. A miss
-        // is not a failed login: this device mints or uses its local wrap.
-        return null;
-      }
+      const row = await client.lookupDekEnrollment({
+        provider: params.credential.provider,
+        subject: readTokenSubject(params.credential.idToken),
+        idToken: params.credential.idToken,
+      });
+      return row ? { address: row.wallet_address } : null;
     },
     async enrollDek(params) {
       let result;

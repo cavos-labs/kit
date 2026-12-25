@@ -19,7 +19,7 @@ async function deviceWithTwoSecrets(userId: string) {
   const solana = generateMasterDEK();
   const starknet = generateMasterDEK();
   await store.put(sharedSlot(userId), factor.wrap(solana));
-  await store.put(chainSlot(userId, "starknet"), factor.wrap(starknet));
+  await store.put(chainSlot(userId, "starknet", salt), factor.wrap(starknet));
   return {
     keyId,
     solana: { dek: solana, address: nativeAddress(solana, "solana", salt) },
@@ -45,7 +45,7 @@ describe("wraps on this device", () => {
     ).toEqual(held.starknet.dek);
 
     await dropLegacyCopies("starknet", "legacy", appSalt, held.starknet.address);
-    expect(await holdsAnyWrap(store, "legacy")).toBe(false);
+    expect(await holdsAnyWrap({ store, userId: "legacy", appSalt: salt })).toBe(false);
     expect(await WebCryptoDeviceUnwrapKey.load({ keyId: held.keyId })).toBeNull();
   });
 
@@ -53,13 +53,20 @@ describe("wraps on this device", () => {
     await deviceWithTwoSecrets("foreign");
     await dropLegacyCopies("starknet", "foreign", appSalt, "0x1");
     expect(await store.get(sharedSlot("foreign"))).not.toBeNull();
-    expect(await store.get(chainSlot("foreign", "starknet"))).not.toBeNull();
+    expect(await store.get(chainSlot("foreign", "starknet", salt))).not.toBeNull();
   });
 
   it("erases every wrap", async () => {
     const held = await deviceWithTwoSecrets("erase");
     await eraseLocalAccount({ userId: "erase", appSalt });
-    expect(await holdsAnyWrap(store, "erase")).toBe(false);
+    expect(await holdsAnyWrap({ store, userId: "erase", appSalt: salt })).toBe(false);
     expect(await WebCryptoDeviceUnwrapKey.load({ keyId: held.keyId })).toBeNull();
+  });
+
+  it("gives two tabs creating the device key at once the same one", async () => {
+    const [a, b] = await Promise.all([1, 2].map(() => WebCryptoDeviceUnwrapKey.loadOrCreate({ keyId: "race" })));
+    const stored = await WebCryptoDeviceUnwrapKey.load({ keyId: "race" });
+    expect(a.publicKeySec1()).toEqual(stored!.publicKeySec1());
+    expect(b.publicKeySec1()).toEqual(stored!.publicKeySec1());
   });
 });

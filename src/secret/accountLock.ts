@@ -6,7 +6,7 @@ const queues = new Map<string, Promise<unknown>>();
  * would find none and create its own.
  *
  * Web Locks also cover the browser's other tabs, which share the same storage.
- * React Native has no Web Locks and only one runtime, so a queue is enough.
+ * Without them (React Native, old browsers) a queue covers this runtime only.
  */
 export function withAccountLock<T>(account: string, run: () => Promise<T>): Promise<T> {
   const locks = typeof navigator === "undefined" ? undefined : navigator.locks;

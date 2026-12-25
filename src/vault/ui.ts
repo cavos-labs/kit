@@ -180,6 +180,7 @@ export interface Sheet {
 }
 
 let sheets = 0;
+const STICKY_FROM_HEIGHT = 480;
 
 /**
  * The Cavos card: an indigo panel over a scrim, centred on desktop and a
@@ -239,9 +240,7 @@ export function sheet(options: { overlay: boolean }): Sheet {
   title.id = `${id}-title`;
   const body = el("div", { fontSize: "15px", lineHeight: "1.5", color: SOFT, letterSpacing: "-0.006em" });
   body.id = `${id}-body`;
-  // Stays in view when the content is taller than the screen, which scrolls behind it.
   const actions = el("div", {
-    position: "sticky",
     bottom: "0",
     display: "flex",
     flexDirection: "column",
@@ -250,6 +249,11 @@ export function sheet(options: { overlay: boolean }): Sheet {
     padding: mobile ? "16px 0 calc(20px + env(safe-area-inset-bottom))" : "16px 0 28px",
     background: INDIGO,
   });
+  // In view while longer content scrolls behind them. On a short screen they
+  // would hide that content, so there they come after it.
+  const placeActions = () => (actions.style.position = window.innerHeight < STICKY_FROM_HEIGHT ? "static" : "sticky");
+  placeActions();
+  window.addEventListener("resize", placeActions);
   inner.append(header, title, body, actions);
   card.append(inner);
   root.append(card);
@@ -273,6 +277,7 @@ export function sheet(options: { overlay: boolean }): Sheet {
     body,
     actions,
     async close() {
+      window.removeEventListener("resize", placeActions);
       // Leave the way it came, faster than it arrived.
       const duration = still ? 120 : mobile ? 240 : 160;
       card.animate([...enter].reverse(), { duration, easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" });
@@ -304,8 +309,6 @@ export function amountHero(amount: string, asset: string): HTMLDivElement {
 export interface Detail {
   label: string;
   value: string;
-  /** Shown on hover and selectable in full, when `value` is shortened. */
-  full?: string;
   mono?: boolean;
   /** For a label that is a sentence: it takes the whole width, with the value under it. */
   stacked?: boolean;
@@ -335,7 +338,6 @@ export function details(rows: Detail[]): HTMLDListElement {
       overflowWrap: "anywhere",
       userSelect: "all",
     }, row.value);
-    if (row.full) value.title = row.full;
     const label = el("dt", row.stacked
       ? { fontSize: "15px", fontWeight: "500", color: WHITE, overflowWrap: "anywhere" }
       : { fontSize: "14px", color: SOFT, flexShrink: "0" }, row.label);
@@ -346,7 +348,7 @@ export function details(rows: Detail[]): HTMLDListElement {
   return list;
 }
 
-/** Text to sign, whole and exactly as it is. It scrolls inside, so it cannot push the buttons away. */
+/** Text to sign, whole. It scrolls inside, so it cannot push the buttons away. */
 export function messageBox(text: string): HTMLPreElement {
   const box = el("pre", {
     margin: "0 0 16px",
@@ -368,10 +370,6 @@ export function messageBox(text: string): HTMLPreElement {
   box.setAttribute("role", "region");
   box.setAttribute("aria-label", "Message");
   return box;
-}
-
-export function shortAddress(address: string): string {
-  return address.length > 16 ? `${address.slice(0, 6)}…${address.slice(-6)}` : address;
 }
 
 /** For screens whose headline is the amount: the h1 stays for screen readers but reads as a label. */

@@ -1,7 +1,7 @@
 /**
  * The backend builds the provider's sign-in URL. These check that it is the
- * provider's own page, asked for with the values this login chose: a code or
- * token issued for any others could be redeemed by someone else.
+ * provider's own page and that it carries what binds the answer to this login:
+ * the nonce, the PKCE challenge, or both.
  */
 
 export function isOidcAuthorizeUrl(

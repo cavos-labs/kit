@@ -5,7 +5,9 @@ import { signConsent, type ConsentProof } from "../account/consent";
 import { DEFAULT_SOCIAL_RECOVERY_ATTESTATION } from "../recovery/attestationDefaults";
 import { SocialRecoveryClient, type AttestationPolicy } from "../recovery/SocialRecoveryClient";
 import { readLocalDek } from "../secret/localDek";
-import { clearAllWraps, holdsAnyWrap } from "../secret/localWraps";
+import { withAccountLock } from "../secret/accountLock";
+import { parseAppSalt } from "../secret/derive";
+import { clearAllWraps, holdsAnyWrap, type LocalWraps } from "../secret/localWraps";
 import { Cavos, deleteDeviceKeys, nativeDeviceUnwrapKey } from "./CavosNative";
 import { NativeCavosAuth, NativeCavosAuthError } from "./NativeCavosAuth";
 import type { MinimumKeySecurity } from "./NativeDeviceUnwrapKey";
@@ -69,7 +71,7 @@ export class CavosClient {
   async restore(): Promise<CavosWallet | null> {
     const identity = await this.auth.restoreIdentity();
     if (!identity) return null;
-    if (!(await holdsAnyWrap(nativeWrapStore(), identity.userId))) return null;
+    if (!(await holdsAnyWrap(this.wraps(identity.userId)))) return null;
     return this.connect(identity, false);
   }
 
@@ -113,8 +115,10 @@ export class CavosClient {
     await account.deleteAccount(challenge, await this.consent(session, challenge));
     const { userId } = session.identity;
     this.session = null;
-    await clearAllWraps(nativeWrapStore(), userId);
-    await deleteDeviceKeys(this.keyId(userId));
+    await withAccountLock(userId, async () => {
+      await clearAllWraps(this.wraps(userId));
+      await deleteDeviceKeys(this.keyId(userId));
+    });
     await this.auth.clearStoredIdentity();
   }
 
@@ -170,6 +174,10 @@ export class CavosClient {
       return null;
     }
     return signConsent(dek, session.wallet.chain, this.config.appSalt, challenge);
+  }
+
+  private wraps(userId: string): LocalWraps {
+    return { store: nativeWrapStore(), userId, appSalt: parseAppSalt(this.config.appSalt) };
   }
 
   private keyId(userId: string): string {

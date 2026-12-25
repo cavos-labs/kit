@@ -18,9 +18,12 @@ const abi = parseAbi([
   "function transferFrom(address,address,uint256)",
   "function approve(address,uint256)",
   "function increaseAllowance(address,uint256)",
+  "function approve2(address,address,uint160,uint48)",
   "function setApprovalForAll(address,bool)",
 ]);
-const call = (functionName: string, args: unknown[]) => encodeFunctionData({ abi, functionName, args } as never);
+const call = (functionName: string, args: unknown[]) =>
+  // viem cannot tell the two `approve` apart by name; Permit2's selector is 0x87517c45.
+  encodeFunctionData({ abi, functionName, args } as never).replace(/^0x[0-9a-f]{8}/, (own) => (functionName === "approve2" ? "0x87517c45" : own));
 
 const base: EvmTransactionRequest = {
   chainId: 8453,
@@ -85,9 +88,14 @@ describe("EVM transactions", () => {
     ["an approval", { to: USDC, data: call("approve", [BOB, 5_000_000n]) }, "Let another address spend up to 5 of your USDC"],
     ["an unlimited approval", { to: USDC, data: call("approve", [BOB, 2n ** 256n - 1n]) }, "ALL of your USDC, with no limit"],
     ["a revoked approval", { to: USDC, data: call("approve", [BOB, 0n]) }, "Stop letting another address spend your USDC"],
-    ["a raised approval", { to: USDC, data: call("increaseAllowance", [BOB, 1n]) }, "Let another address spend"],
+    ["a raised approval", { to: USDC, data: call("increaseAllowance", [BOB, 1n]) }, "Let another address spend 0.000001 more of your USDC"],
+    ["an approval with bytes after it", { to: USDC, data: `${call("approve", [BOB, 2n ** 256n - 1n])}00` }, "ALL of your USDC, with no limit"],
+    ["an approval with dirt in its address", { to: USDC, data: call("approve", [BOB, 5_000_000n]).replace("095ea7b300", "095ea7b301") }, "up to 5 of your USDC"],
+    ["an approval of an NFT", { to: SCAM, data: call("approve", [BOB, 0n]) }, "Let another address move token or amount 0 of an unknown contract"],
+    ["an approval through Permit2", { to: PERMIT2, data: call("approve2", [USDC, BOB, 5_000_000n, 1n]) }, "up to 5 of your USDC"],
+    ["a transaction that costs nothing", { maxFeePerGas: 0n, maxPriorityFeePerGas: 0n }, "send"],
     ["an approval of a whole collection", { to: SCAM, data: call("setApprovalForAll", [BOB, true]) }, "everything you hold"],
-    ["a transfer on someone's behalf", { to: USDC, data: call("transferFrom", [ME, BOB, 1n]) }, "Call a contract"],
+    ["a transfer on someone's behalf", { to: USDC, data: call("transferFrom", [ME, BOB, 1n]) }, "Move 0.000001 USDC"],
     ["a token call that carries money", { to: USDC, value: 1n, data: call("transfer", [BOB, 1n]) }, "Call a contract"],
     ["bytes after a transfer", { to: USDC, data: `${call("transfer", [BOB, 1n])}00` }, "Call a contract"],
     ["dirt in an address", { to: USDC, data: call("transfer", [BOB, 1n]).replace("a9059cbb00", "a9059cbb01") }, "Call a contract"],
@@ -155,11 +163,17 @@ describe("EVM messages", () => {
     const tx = read("hello\nworld");
     expect(tx.lines).toEqual([{ kind: "message", text: "hello\nworld" }]);
     expect(evaluate(tx, none, limits)).toBe("confirm");
-    expect(parseEvmMessage(new Uint8Array([0xff, 0x01]), ME, origin).lines).toEqual([{ kind: "message", text: "0xff01" }]);
+    const [warning, hex] = parseEvmMessage(new Uint8Array([0xff, 0x01]), ME, origin).lines;
+    expect(warning).toMatchObject({ kind: "action", text: expect.stringContaining("not text") });
+    expect(hex).toEqual({ kind: "message", text: "0xff01" });
   });
 
   it("spells out characters that hide or reorder text", () => {
     expect(read("pay \u202e001 oh\u200bla\r").lines[0]).toMatchObject({ text: "pay \\u{202e}001 oh\\u{200b}la\\u{d}" });
+    expect(read(`ok${"\n".repeat(500)}pay\u2800me${" ".repeat(300)}!`).lines[0]).toMatchObject({
+      text: "ok\n[500 blank characters]\npay\\u{2800}me\n[300 blank characters]\n!",
+    });
+    expect(read("a\n\n  b").lines[0]).toMatchObject({ text: "a\n\n  b" });
     expect(read("ñandú 🔑 日本").lines[0]).toMatchObject({ text: "ñandú 🔑 日本" });
   });
 
@@ -200,12 +214,33 @@ describe("EVM typed data", () => {
   const actions = (raw: unknown) => read(raw).lines.flatMap((l) => (l.kind === "action" ? [l.text] : []));
 
   it("explains a permit and is never inside a limit", () => {
-    expect(actions(permit)).toEqual(["Let another address spend up to 5 of your USDC", "Valid until 2030-03-17 17:46 UTC"]);
+    const contract = "Contract that takes this signature";
+    expect(actions(permit)).toEqual(["Let another address spend up to 5 of your USDC", "Valid until 2030-03-17 17:46 UTC", contract]);
+    expect(JSON.stringify(read(permit).lines)).toContain("USD Coin");
     expect(evaluate(read(permit), none, limits)).toBe("confirm");
     expect(actions({ ...permit, message: { ...permit.message, value: 2n ** 256n - 1n, deadline: 2n ** 256n - 1n } })).toEqual([
       "Let another address spend ALL of your USDC, with no limit",
       "Valid for ever",
+      contract,
     ]);
+  });
+
+  it("explains a Permit2 permit only for Permit2 itself", () => {
+    const types = {
+      PermitSingle: [{ name: "details", type: "PermitDetails" }, { name: "spender", type: "address" }, { name: "sigDeadline", type: "uint256" }],
+      PermitDetails: [{ name: "token", type: "address" }, { name: "amount", type: "uint160" }, { name: "expiration", type: "uint48" }, { name: "nonce", type: "uint48" }],
+    };
+    const message = { details: { token: USDC, amount: 0, expiration: 0, nonce: 0 }, spender: BOB, sigDeadline: 1 };
+    const from = (verifyingContract: string) => actions({ types, primaryType: "PermitSingle", domain: { chainId: 8453, verifyingContract }, message })[0];
+    expect(from(PERMIT2)).toBe("Stop letting another address spend your USDC");
+    expect(from(SCAM)).toBe("Sign data for a contract");
+  });
+
+  it("refuses a list with holes", () => {
+    const sparse: unknown[] = [];
+    sparse[1] = "7";
+    const data = { types: { M: [{ name: "a", type: "uint256[]" }] }, primaryType: "M", domain: { chainId: 8453 }, message: { a: sparse } };
+    expect(() => readEvmTypedData(data, 8453)).toThrow("a[0] is not a valid uint256");
   });
 
   it("explains DAI, Permit2 and ERC-3009 permits", () => {
@@ -217,7 +252,7 @@ describe("EVM typed data", () => {
         domain: { chainId: 8453, verifyingContract: SCAM },
         message: { holder: ME, spender: BOB, nonce: 0, expiry: 0, allowed: true },
       }),
-    ).toEqual(["Let another address spend ALL of an unknown token, with no limit", "Token contract", "Valid for ever"]);
+    ).toEqual(["Let another address spend ALL of an unknown token, with no limit", "Token contract", "Valid for ever", "Contract that takes this signature"]);
     const details = { token: USDC, amount: 7_000_000, expiration: 1_900_000_000, nonce: 0 };
     const permitDetails = field("address token,uint160 amount,uint48 expiration,uint48 nonce");
     expect(
@@ -233,6 +268,7 @@ describe("EVM typed data", () => {
       "Let another address spend up to 7000000 (base units) of an unknown token",
       "Token contract",
       "Valid until 2030-03-17 17:46 UTC",
+      "Contract that takes this signature",
     ]);
     expect(
       actions({

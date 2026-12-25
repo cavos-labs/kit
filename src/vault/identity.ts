@@ -53,6 +53,8 @@ export interface Gatekeeper {
 
 export interface GatekeeperDeps {
   appId: string;
+  appUuid?: string;
+  vaultLogin?: boolean;
   backendUrl: string;
   settings: IdentitySettings;
   sessions: SessionStore;
@@ -85,7 +87,7 @@ export function createGatekeeper(deps: GatekeeperDeps): Gatekeeper {
     const claims = await verify(token, issuer);
     if (claims.sub !== userId) throw new Error("kit/vault: the sign-in token is for another user");
     const loginKey = await WebCryptoLoginKey.load(deps.appId);
-    assertLoginBinding(claims.nonce, loginKey ? loginNonceOf(loginKey.publicKeyRaw()) : null);
+    assertLoginBinding(claims.nonce, loginKey ? loginNonceOf(loginKey.publicKeyRaw()) : null, deps.appUuid);
     await deps.sessions.open(sessionKey(userId));
   }
 
@@ -107,7 +109,7 @@ export function createGatekeeper(deps: GatekeeperDeps): Gatekeeper {
         return proving(admitExternal(userId, token, external));
       }
       if (await deps.sessions.renew(sessionKey(userId))) return;
-      const issuer = token ? hostedIssuer(token) : null;
+      const issuer = token && !deps.vaultLogin ? hostedIssuer(token) : null;
       if (!token || !issuer) throw new Error(SIGN_IN_REQUIRED);
       await proving(openSession(userId, token, issuer));
     },
@@ -123,7 +125,7 @@ export function createGatekeeper(deps: GatekeeperDeps): Gatekeeper {
         if (!issuer) throw new Error("kit/vault: this app does not accept sign-ins from that provider");
         claims = await verify(token, issuer);
       }
-      assertLoginBinding(claims.nonce, nonce);
+      assertLoginBinding(claims.nonce, nonce, deps.appUuid);
       await deps.sessions.open(sessionKey(claims.sub));
       return {
         userId: claims.sub,

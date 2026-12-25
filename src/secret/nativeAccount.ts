@@ -33,7 +33,8 @@ export interface ResolveNativeInput<S extends { address(): string } = Ed25519Spe
   factor?: DeviceFactor;
   store?: WrapStore;
   importSpend?: (seed: Ed25519Seed, keyId: string) => Promise<S>;
-  loadPersisted?: (keyId: string) => Promise<S | null>;
+  /** With `claim`, it may register an address this device holds and nobody has registered. */
+  loadPersisted?: (keyId: string, claim: boolean) => Promise<S | null>;
   /**
    * Prefixes every stored key. The vault passes the app id, so one app can
    * never load another app's keys from the same browser storage.
@@ -92,7 +93,7 @@ export async function resolveNative<S extends { address(): string } = Ed25519Spe
     });
 
   const locked = <T>(run: () => Promise<T>) => withAccountLock(scoped(input.identity.userId), run);
-  const load = async () => (input.loadPersisted ? input.loadPersisted(keyId) : null);
+  const load = async (claim: boolean) => (input.loadPersisted ? input.loadPersisted(keyId, claim) : null);
   const loadedAccount = (loaded: S) => {
     // A wallet created before this app used the enclave (on passkeys, or with
     // the host off) was never sealed, so a new device would find nothing to
@@ -103,14 +104,17 @@ export async function resolveNative<S extends { address(): string } = Ed25519Spe
     // session, a job and a registry claim per chain — about 3.5s of a login
     // that needs none of it to sign.
     if (input.credential && (input.socialRecovery || input.recovery)) {
-      void locked(async () => ensure(await factor())).catch((error: unknown) =>
+      void locked(async () => {
+        // The account may have been deleted while this waited.
+        if (await load(false)) await ensure(await factor());
+      }).catch((error: unknown) =>
         console.warn(`[cavos] could not seal this wallet for recovery: ${error instanceof Error ? error.message : error}`),
       );
     }
     return { address: loaded.address(), spend: loaded };
   };
 
-  const held = await load();
+  const held = await load(false);
   if (held) return { ...loadedAccount(held), isNewAccount: false };
 
   let existing = false;
@@ -122,7 +126,7 @@ export async function resolveNative<S extends { address(): string } = Ed25519Spe
 
   return locked(async () => {
     // Another connect may have set this account up while this one waited.
-    const arrived = await load();
+    const arrived = await load(true);
     if (arrived) return { ...loadedAccount(arrived), isNewAccount: !existing };
     const native = await setUp();
     // Without a key here, the account already existed elsewhere.
@@ -136,14 +140,9 @@ export async function resolveNative<S extends { address(): string } = Ed25519Spe
       ready = await ensure(deviceFactor);
     } catch (error) {
       const registered = await input.registry.lookup(input.identity.userId);
-      if (
-        registered &&
-        error instanceof Error &&
-        error.message === NO_WRAP_SOURCE
-      ) {
-        return { address: registered.address, spend: null };
-      }
-      throw error;
+      if (!(error instanceof Error) || error.message !== NO_WRAP_SOURCE) throw error;
+      if (registered) return { address: registered.address, spend: null };
+      throw new Error(`kit/${input.chain}: confirm with your passkey to open this wallet here. Sign in again to retry.`);
     }
     const address = ready.addresses[input.chain];
     if (!address) throw new Error(`kit/${input.chain}: native connect derived no address`);

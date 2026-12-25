@@ -67,11 +67,21 @@ const TRANSFER = "a9059cbb"; // transfer(address,uint256)
 const APPROVE = "095ea7b3"; // approve(address,uint256)
 const INCREASE_ALLOWANCE = "39509351"; // increaseAllowance(address,uint256)
 const APPROVE_ALL = "a22cb465"; // setApprovalForAll(address,bool)
+const PERMIT2_APPROVE = "87517c45"; // approve(address,address,uint160,uint48)
+/** transferFrom and both safeTransferFrom: (address from, address to, uint256 amount or token id, …) */
+const TRANSFERS_FROM = ["23b872dd", "42842e0e", "b88d4fde"];
+
+/** Uniswap's Permit2, which holds allowances for many tokens. zkSync's network derives addresses differently. */
+const PERMIT2 = ["0x000000000022d473030f116ddee9f6b43ac78ba3", "0x0000000000225e31d15943971f47ad3022f714fa"];
+
+export const isPermit2 = (contract: string | undefined): boolean => contract !== undefined && PERMIT2.includes(contract.toLowerCase());
 
 /**
  * What a transaction does with the user's money. Only a plain transfer of the
- * native asset, or of a token the vault knows, can fit a limit. The highest
- * fee it allows counts as spent, or a page could drain the account in fees.
+ * native asset, or of a token the vault knows, can fit a limit. `gas` at the
+ * highest price it allows counts as spent, or a page could drain the account
+ * in fees. Rollups on the OP Stack charge a small data fee on top, which no
+ * field of the transaction limits.
  */
 export function parseEvmTransaction(request: EvmTransactionRequest): ParsedTx {
   const tx = emptyParsed("evm");
@@ -92,50 +102,83 @@ export function parseEvmTransaction(request: EvmTransactionRequest): ParsedTx {
   const fee = request.gas * request.maxFeePerGas;
   spend(tx, symbol, fee, EVM_NATIVE_DECIMALS);
   tx.fee = { amount: formatUnits(fee, EVM_NATIVE_DECIMALS), asset: symbol };
+  // With nothing to weigh, no limit would apply.
+  if (tx.spends.length === 0) tx.flagged = true;
   return tx;
 }
 
 function parseCall(tx: ParsedTx, { chainId, to, value, data }: EvmTransactionRequest): void {
   const token = knownEvmToken(chainId, to);
-  const call = addressAndWord(data);
-  // Money sent along with a token call is not something these functions take.
-  const plain = call !== null && value === 0n;
-
-  if (plain && call.selector === TRANSFER) {
+  const transfer = plainTransfer(data);
+  // Money sent along with a token call is not something a transfer takes.
+  if (transfer && value === 0n) {
+    const { recipient, amount } = transfer;
     if (token) {
-      spend(tx, token.symbol, call.word, token.decimals);
-      tx.lines.push({ kind: "send", amount: formatUnits(call.word, token.decimals), asset: token.symbol, to: call.address });
+      spend(tx, token.symbol, amount, token.decimals);
+      tx.lines.push({ kind: "send", amount: formatUnits(amount, token.decimals), asset: token.symbol, to: recipient });
     } else {
       tx.flagged = true;
-      tx.lines.push({ kind: "send", amount: `${call.word} (base units)`, asset: `unknown token ${to}`, to: call.address });
+      tx.lines.push({ kind: "send", amount: `${amount} (base units)`, asset: `unknown token ${to}`, to: recipient });
     }
-  } else if (plain && (call.selector === APPROVE || call.selector === INCREASE_ALLOWANCE)) {
-    flag(tx, allowance(chainId, to, call.word), call.address);
-    if (!token) flag(tx, "Token contract", to);
-  } else if (plain && call.selector === APPROVE_ALL) {
-    flag(tx, call.word === 0n ? "Stop letting another address move this collection" : "Let another address move everything you hold in this collection", call.address);
-    flag(tx, "Collection contract", to);
-  } else {
-    flag(tx, "Call a contract", to);
+    return;
   }
+
+  const selector = data.slice(2, 10);
+  const word = (i: number) => data.slice(10 + 64 * i, 74 + 64 * i);
+  const number = (i: number) => BigInt(`0x${word(i)}`);
+  // The high bytes of an address are ignored, as older contracts do.
+  const account = (i: number) => checksumAddress(`0x${word(i).slice(24)}`);
+  const words = Math.floor((data.length - 10) / 64);
+
+  if (words >= 2 && (selector === APPROVE || selector === INCREASE_ALLOWANCE)) {
+    flag(tx, token ? tokenAllowance(selector, token, number(1)) : unknownAllowance(number(1)), account(0));
+  } else if (words >= 2 && selector === APPROVE_ALL) {
+    flag(tx, number(1) === 0n ? "Stop letting another address move this collection" : "Let another address move everything you hold in this collection", account(0));
+  } else if (words >= 3 && selector === PERMIT2_APPROVE && isPermit2(to)) {
+    flag(tx, allowance(chainId, account(0), number(2)), account(1));
+    flag(tx, "Token contract", account(0));
+  } else if (words >= 3 && TRANSFERS_FROM.includes(selector)) {
+    flag(tx, token ? `Move ${formatUnits(number(2), token.decimals)} ${token.symbol}` : `Move token or amount ${number(2)} of an unknown contract`, account(1));
+    flag(tx, "Taken from", account(0));
+  } else {
+    flag(tx, `Call a contract${selector ? `, function 0x${selector}` : ""}`, to);
+    return;
+  }
+  if (!token) flag(tx, "Contract", to);
+}
+
+function tokenAllowance(selector: string, token: { symbol: string; decimals: number }, amount: bigint): string {
+  if (selector === INCREASE_ALLOWANCE && amount < UNLIMITED) {
+    return `Let another address spend ${formatUnits(amount, token.decimals)} more of your ${token.symbol}`;
+  }
+  return describeAllowance(token, amount);
+}
+
+/** NFT contracts share this function, where the number is a token's id and zero is a token like any other. */
+function unknownAllowance(amount: bigint): string {
+  if (amount >= UNLIMITED) return "Let another address move ALL you hold in an unknown contract, with no limit";
+  return `Let another address move token or amount ${amount} of an unknown contract`;
 }
 
 /** Amounts at or above this are what apps send to mean "no limit". */
 const UNLIMITED = 1n << 95n;
 
-/** Describe permission to spend `amount` of a token, for a transaction or a signed permit. */
+/** Describe permission to spend `amount` of a token, for Permit2 or a signed permit. */
 export function allowance(chainId: number, tokenAddress: string, amount: bigint): string {
-  const token = knownEvmToken(chainId, tokenAddress);
+  return describeAllowance(knownEvmToken(chainId, tokenAddress), amount);
+}
+
+function describeAllowance(token: { symbol: string; decimals: number } | undefined, amount: bigint): string {
   const what = token ? `your ${token.symbol}` : "an unknown token";
   if (amount === 0n) return `Stop letting another address spend ${what}`;
   if (amount >= UNLIMITED) return `Let another address spend ALL of ${what}, with no limit`;
   return `Let another address spend up to ${token ? formatUnits(amount, token.decimals) : `${amount} (base units)`} of ${what}`;
 }
 
-/** Decode `f(address, uint256|bool)`. Null unless the data is exactly that, with nothing hidden in the padding. */
-function addressAndWord(data: string): { selector: string; address: string; word: bigint } | null {
-  const match = /^0x([0-9a-f]{8})0{24}([0-9a-f]{40})([0-9a-f]{64})$/.exec(data);
-  return match && { selector: match[1], address: checksumAddress(`0x${match[2]}`), word: BigInt(`0x${match[3]}`) };
+/** `transfer(address,uint256)`, and nothing else: no extra bytes, nothing hidden in the padding. */
+function plainTransfer(data: string): { recipient: string; amount: bigint } | null {
+  const match = new RegExp(`^0x${TRANSFER}0{24}([0-9a-f]{40})([0-9a-f]{64})$`).exec(data);
+  return match && { recipient: checksumAddress(`0x${match[1]}`), amount: BigInt(`0x${match[2]}`) };
 }
 
 /**

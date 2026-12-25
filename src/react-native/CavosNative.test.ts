@@ -25,15 +25,14 @@ const bridge = {
 
 jest.mock("expo-modules-core", () => ({ requireNativeModule: () => bridge }), { virtual: true });
 
-const connect = () =>
+const connect = (registry = new InMemoryWalletRegistry()) =>
   Cavos.connect({
     chain: "starknet",
     network: "testnet",
     identity: { userId: "user-1" },
     appSalt: "starkovia",
     paymasterApiKey: "key",
-    // A fresh registry each time: the app was closed, nothing survives in memory.
-    registry: new InMemoryWalletRegistry(),
+    registry,
   });
 
 beforeEach(() => {
@@ -45,11 +44,12 @@ afterEach(() => jest.restoreAllMocks());
 
 describe("Cavos.connect on React Native, Starknet", () => {
   it("keeps the account key in native storage, so a relaunch opens the same account", async () => {
-    const first = await connect();
+    const registry = new InMemoryWalletRegistry();
+    const first = await connect(registry);
     expect(first.status).toBe("undeployed");
     expect(storage.has("cavos-kit:dek-wrap:user-1")).toBe(true);
 
-    const relaunched = await connect();
+    const relaunched = await connect(registry);
     expect(relaunched.address).toBe(first.address);
     expect(relaunched.status).toBe("undeployed");
     expect(relaunched.isNewAccount).toBe(false);

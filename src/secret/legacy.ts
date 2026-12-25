@@ -1,12 +1,12 @@
 import { WebCryptoControlKey } from "../chains/stellar/WebCryptoControlKey";
 import { WebCryptoDeviceUnwrapKey } from "../chains/stellar/WebCryptoDeviceUnwrapKey";
-import { zeroize } from "./dek";
+import { zeroize, type MasterDEK } from "./dek";
 import { PublicKey } from "@solana/web3.js";
 import { StrKey } from "@stellar/stellar-sdk";
 import { nativeAddress, parseAppSalt, unknownChain, type NativeChain } from "./derive";
 import { deviceFactorFromUnwrapKey } from "./factor";
 import { idbWrapStore } from "./idbWrapStore";
-import { chainSlot, holdsAnyWrap, openSlot, sharedSlot } from "./localWraps";
+import { findDek, holdsAnyWrap } from "./localWraps";
 
 /**
  * Before the vault, the kit kept the spend key, the device unwrap key and the
@@ -32,17 +32,16 @@ export async function dropLegacyCopies(
   const unwrapKeyId = `${userId}:${appSalt}`;
   const unwrap = await WebCryptoDeviceUnwrapKey.load({ keyId: unwrapKeyId });
   if (!unwrap) return;
-  const store = idbWrapStore();
+  const salt = parseAppSalt(appSalt);
+  const wraps = { store: idbWrapStore(), userId, appSalt: salt };
   const factor = deviceFactorFromUnwrapKey(unwrap);
-  for (const slot of [chainSlot(userId, chain), sharedSlot(userId)]) {
-    const held = await openSlot(store, slot, factor.unwrap);
-    if (!held) continue;
-    const opensVaultAccount = nativeAddress(held.dek, chain, parseAppSalt(appSalt)) === vaultAddress;
+  const opensVaultAccount = (dek: MasterDEK) => nativeAddress(dek, chain, salt) === vaultAddress;
+  for (let held; (held = await findDek(wraps, chain, factor.unwrap, opensVaultAccount)); ) {
     zeroize(held.dek);
-    if (opensVaultAccount) await store.clear(slot);
+    await wraps.store.clear(held.slot);
   }
   // The device key goes last: any wrap still here needs it.
-  if (!(await holdsAnyWrap(store, userId))) await WebCryptoDeviceUnwrapKey.remove(unwrapKeyId);
+  if (!(await holdsAnyWrap(wraps))) await WebCryptoDeviceUnwrapKey.remove(unwrapKeyId);
 }
 
 /** The address a stored Ed25519 control key opens; null on a chain that never stored one. */

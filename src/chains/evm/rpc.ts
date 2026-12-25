@@ -19,7 +19,7 @@ export class EvmRpc {
   private checked?: Promise<void>;
 
   constructor(
-    private readonly chainId: number,
+    readonly chainId: number,
     private readonly url: string,
     private readonly fetchImpl: typeof fetch = (...args) => fetch(...args),
   ) {}

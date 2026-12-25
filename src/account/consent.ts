@@ -68,8 +68,9 @@ export function signConsent(dek: MasterDEK, chain: NativeChain, appSalt: string,
           signature: [hex(ed25519.sign(utf8ToBytes(text), seed))],
         };
       case "evm":
-        // No Ethereum prefix on purpose: every message and transaction a page
-        // can have signed carries one, so none of them can pass for a consent.
+        // No Ethereum prefix on purpose. Messages a page can have signed carry
+        // one and transactions start with their type byte, so neither can pass
+        // for a consent.
         return {
           chain,
           public_key: hex(secp256k1.getPublicKey(seed, false)),

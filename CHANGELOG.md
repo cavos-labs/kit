@@ -2,7 +2,9 @@
 
 ## 0.8.0
 
-Needs the Cavos backend and vault of the same release. Deploy those first.
+Needs the Cavos backend of the same release: deploy it first. The vault is
+built from this package: deploy it right after publishing. Security fixes are
+included, so update both.
 
 - **EVM: one account on 51 networks**, from Ethereum and Base to Ink, and on 46
   testnets. `chains: ["evm"]` opens a plain account with the same address on all of
@@ -19,9 +21,16 @@ Needs the Cavos backend and vault of the same release. Deploy those first.
 - **Protected sign-in**, a setting under Approvals in the dashboard, off until you
   turn it on: Cavos then refuses to deliver those sign-ins to a web page.
 - **Fixed: a new user who connected several chains at once could end up with a
-  different master key per chain**, with only the last one kept on the device. There
-  is now one per user, and accounts that already have two keep both.
-- **The approval window** shows long warnings in full and keeps its buttons on screen.
+  different master key per chain**, with only the last one kept on the device. New
+  users get one, and accounts that already have two keep both.
+- **The approval window** shows long warnings and addresses in full. Its button works
+  only while the whole window is on screen, at least 240 by 280 pixels.
+- **Starknet transactions the account pays for** now count their highest fee as
+  spent STRK, so they need a STRK limit to be signed without asking.
+- **`VaultClient.erase` works only after the user confirms deleting the account**
+  in the vault. Sponsored Starknet transactions must be SNIP-9 v2.
+- With Protected sign-in on, the vault opens a wallet only for a sign-in it completed
+  itself. Tokens from your own identity provider work as before.
 - A spending limit applies only to its own chain, and an unknown chain is an error.
 
 ## 0.7.1

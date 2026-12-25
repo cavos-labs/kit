@@ -2,7 +2,7 @@ import { isGitHubAuthorizeUrl, isOidcAuthorizeUrl, isTelegramAuthorizeUrl } from
 import { base64UrlToBytes, bytesToUtf8 } from "../../crypto/encoding";
 import { FONT } from "../ui";
 import { sealLoginResult, type LoginResult } from "./mailbox";
-import { LOGIN_HELLO, LOGIN_OFFER, type LoginHello, type LoginOffer } from "./offer";
+import { isLoginProvider, LOGIN_HELLO, LOGIN_OFFER, type LoginHello, type LoginOffer } from "./offer";
 import { rememberPending, takePending } from "./pending";
 
 const HELLO_EVERY_MS = 150;
@@ -81,6 +81,7 @@ function meetFrame(opener: Window, request: string): Promise<LoginOffer> {
 
 async function providerUrl(offer: LoginOffer): Promise<string> {
   const { provider, nonce, codeChallenge } = offer;
+  if (!isLoginProvider(provider)) throw new Error("kit/vault: unknown sign-in provider");
   const query = new URLSearchParams({
     app_id: offer.appId,
     redirect_uri: location.origin + CALLBACK_PATH,

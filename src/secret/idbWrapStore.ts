@@ -42,10 +42,12 @@ function tx<T>(
   run: (store: IDBObjectStore) => IDBRequest<T>,
 ): Promise<T> {
   return new Promise((resolve, reject) => {
-    const store = db.transaction(IDB_STORE, mode).objectStore(IDB_STORE);
-    const req = run(store);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    const transaction = db.transaction(IDB_STORE, mode);
+    const req = run(transaction.objectStore(IDB_STORE));
+    // A write only counts once its transaction commits.
+    transaction.oncomplete = () => resolve(req.result);
+    transaction.onerror = () => reject(transaction.error ?? req.error);
+    transaction.onabort = () => reject(transaction.error);
   });
 }
 

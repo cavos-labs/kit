@@ -1,6 +1,6 @@
 import { evmNetwork } from "../chains/evm/networks";
 import { knownEvmToken } from "../chains/evm/tokens";
-import { address, allowance, record } from "./parseEvm";
+import { address, allowance, isPermit2, record } from "./parseEvm";
 import { visible } from "./parseEvmMessage";
 import { emptyParsed, flag, formatUnits, type ParsedTx } from "./policy";
 
@@ -25,7 +25,7 @@ const MAX_DEPTH = 32;
 
 /**
  * Check typed data and return a clean copy with one form for every value, so
- * what is shown is what is hashed. Values no type declares, and types nothing
+ * what is shown, domain included, is what is hashed. Values no type declares, and types nothing
  * uses, are not part of the signature and are left out of the copy.
  */
 export function readEvmTypedData(raw: unknown, chainId: number): EvmTypedData {
@@ -103,7 +103,7 @@ class ValueReader {
       if (!Array.isArray(raw) || (array[2] !== "" && raw.length !== Number(array[2]))) throw bad();
       // An empty list still uses its type.
       if (own(this.types, array[1])) this.used.add(array[1]);
-      return raw.map((item, i) => this.value(array[1], item, `${path}[${i}]`));
+      return Array.from(raw, (item, i) => this.value(array[1], item, `${path}[${i}]`));
     }
     if (own(this.types, type)) return this.struct(type, raw, path);
 
@@ -162,6 +162,7 @@ export function parseEvmTypedData({ types, primaryType, domain, message }: EvmTy
     spendable(contract, fields.allowed ? 1n << 255n : 0n, fields.spender);
     flag(tx, `Valid ${until(fields.expiry === 0n ? 1n << 255n : fields.expiry)}`);
   } else if (
+    isPermit2(contract) &&
     (shape(primaryType) === "PermitDetails details,address spender,uint256 sigDeadline" ||
       shape(primaryType) === "PermitDetails[] details,address spender,uint256 sigDeadline") &&
     shape("PermitDetails") === "address token,uint160 amount,uint48 expiration,uint48 nonce"
@@ -173,6 +174,7 @@ export function parseEvmTypedData({ types, primaryType, domain, message }: EvmTy
       flag(tx, `Valid ${until(expiration)}`);
     }
   } else if (
+    isPermit2(contract) &&
     /^TokenPermissions(\[\])? permitted,address spender,uint256 nonce,uint256 deadline(,|$)/.test(shape(primaryType) ?? "") &&
     shape("TokenPermissions") === "address token,uint256 amount"
   ) {
@@ -196,10 +198,12 @@ export function parseEvmTypedData({ types, primaryType, domain, message }: EvmTy
     });
     flag(tx, `Valid ${until(fields.validBefore)}`);
   } else {
-    flag(tx, "Sign data for a contract", contract);
+    flag(tx, "Sign data for a contract");
   }
+  if (contract) flag(tx, "Contract that takes this signature", contract);
+  else flag(tx, "It names no contract");
   // Always, because the part above explains the message and does not replace it.
-  tx.lines.push({ kind: "message", text: visible(`${primaryType} ${pretty(message)}`) });
+  tx.lines.push({ kind: "message", text: visible(`${primaryType} ${pretty(message)}\n\nFor ${pretty(domain)}`) });
   return tx;
 }
 

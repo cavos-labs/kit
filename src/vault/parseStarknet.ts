@@ -1,4 +1,4 @@
-import { hash, type TypedData } from "starknet";
+import { CallData, hash, type Call, type TypedData, type V3InvocationsSignerDetails } from "starknet";
 import { emptyParsed, flag, formatUnits, type ParsedTx } from "./policy";
 
 export interface StarknetCall {
@@ -87,23 +87,106 @@ const PRIVATE_NOTES = {
   withdraw: "Private: takes the funds out of your private balance to a public address",
 } as const;
 
-/** Sponsored transactions are signed as a SNIP-9 OutsideExecution, which carries the calls. */
+const OUTSIDE_EXECUTION = "OutsideExecution";
+const OUTSIDE_EXECUTION_TYPES: TypedData["types"] = {
+  StarknetDomain: [
+    { name: "name", type: "shortstring" },
+    { name: "version", type: "shortstring" },
+    { name: "chainId", type: "shortstring" },
+    { name: "revision", type: "shortstring" },
+  ],
+  OutsideExecution: [
+    { name: "Caller", type: "ContractAddress" },
+    { name: "Nonce", type: "felt" },
+    { name: "Execute After", type: "u128" },
+    { name: "Execute Before", type: "u128" },
+    { name: "Calls", type: "Call*" },
+  ],
+  Call: [
+    { name: "To", type: "ContractAddress" },
+    { name: "Selector", type: "selector" },
+    { name: "Calldata", type: "felt*" },
+  ],
+};
+
+/**
+ * Check typed data and return the copy to parse and sign. A sponsored
+ * transaction (SNIP-9 v2) is rebuilt with its standard types and fields.
+ */
+export function readStarknetTypedData(raw: TypedData): TypedData {
+  const { types, primaryType, domain, message } = raw;
+  for (const [name, fields] of Object.entries(types)) {
+    const names = [name, ...fields.map((field) => field.name)];
+    if (names.some((text) => typeof text !== "string" || /["(),:]/.test(text)) || fields.some(({ type }) => typeof type !== "string" || /[":]/.test(type))) {
+      throw new Error("kit/vault: malformed typed data types");
+    }
+  }
+  if (primaryType !== OUTSIDE_EXECUTION) return raw;
+
+  const { name, version, chainId, revision } = domain as Record<string, unknown>;
+  const { Caller, Nonce, "Execute After": after, "Execute Before": before, Calls } = message as Record<string, unknown>;
+  if (name !== "Account.execute_from_outside" || String(version) !== "2" || String(revision) !== "1" || !Array.isArray(Calls)) {
+    throw new Error("kit/vault: only SNIP-9 v2 sponsored transactions are supported");
+  }
+  return {
+    types: OUTSIDE_EXECUTION_TYPES,
+    primaryType,
+    domain: { name, version, chainId, revision } as TypedData["domain"],
+    message: {
+      Caller: felt(Caller),
+      Nonce: felt(Nonce),
+      "Execute After": felt(after),
+      "Execute Before": felt(before),
+      Calls: Calls.map(({ To, Selector, Calldata }: Record<string, unknown>) => ({
+        To: felt(To),
+        Selector: felt(selectorOf(String(Selector))),
+        Calldata: felts(Calldata),
+      })),
+    },
+  };
+}
+
+/** `typedData` comes from `readStarknetTypedData`. */
 export function parseStarknetTypedData(typedData: TypedData, account: string): ParsedTx {
-  const message = typedData.message as Record<string, unknown>;
-  const calls = (message.Calls ?? message.calls) as Record<string, unknown>[] | undefined;
-  if (typedData.primaryType !== "OutsideExecution" || !Array.isArray(calls)) {
+  if (typedData.primaryType !== OUTSIDE_EXECUTION) {
     const tx = emptyParsed("starknet");
     flag(tx, "Sign a typed message");
     return tx;
   }
-  return parseStarknetCalls(
-    calls.map((call) => ({
-      to: String(call.To ?? call.to),
-      selector: String(call.Selector ?? call.selector),
-      calldata: ((call.Calldata ?? call.calldata) as unknown[]).map(String),
-    })),
-    account,
-  );
+  const calls = (typedData.message as Record<string, unknown>).Calls as { To: string; Selector: string; Calldata: string[] }[];
+  return parseStarknetCalls(calls.map(({ To, Selector, Calldata }) => ({ to: To, selector: Selector, calldata: Calldata })), account);
+}
+
+/** The calls of a transaction the account pays for, as flat felts: the copy to parse and sign. */
+export function readStarknetCalls(calls: Call[]): StarknetCall[] {
+  return calls.map(({ contractAddress, entrypoint, calldata }) => ({
+    to: felt(contractAddress),
+    selector: felt(selectorOf(entrypoint)),
+    calldata: felts(CallData.compile(calldata ?? [])),
+  }));
+}
+
+/** The most a transaction can cost, in STRK's smallest unit. It counts as spent: a page picks these numbers. */
+export function maxStarknetFee({ resourceBounds, tip }: Pick<V3InvocationsSignerDetails, "resourceBounds" | "tip">): bigint {
+  const cost = ({ max_amount, max_price_per_unit }: { max_amount: unknown; max_price_per_unit: unknown }, extra = 0n) =>
+    BigInt(felt(max_amount)) * (BigInt(felt(max_price_per_unit)) + extra);
+  return cost(resourceBounds.l1_gas) + cost(resourceBounds.l1_data_gas) + cost(resourceBounds.l2_gas, BigInt(felt(tip)));
+}
+
+export function addStarknetFee(tx: ParsedTx, fee: bigint): void {
+  if (fee > 0n) tx.spends.push({ asset: "STRK", amount: fee, decimals: 18 });
+  tx.fee = { amount: formatUnits(fee, 18), asset: "STRK" };
+}
+
+function felt(value: unknown): string {
+  const numeric = typeof value === "bigint" || Number.isSafeInteger(value) || (typeof value === "string" && /^(0x[0-9a-f]+|\d+)$/i.test(value));
+  if (!numeric || BigInt(value as string) < 0n) throw new Error("kit/vault: malformed Starknet transaction");
+  return `0x${BigInt(value as string).toString(16)}`;
+}
+
+function felts(values: unknown): string[] {
+  if (!Array.isArray(values)) throw new Error("kit/vault: malformed Starknet transaction");
+  return Array.from(values, felt);
 }
 
 /** Fee estimates are signed with a query version, which the network refuses to execute. */

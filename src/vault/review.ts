@@ -1,9 +1,9 @@
 import type { Line } from "./policy";
-import { amountHero, caption, details, el, messageBox, quietTitle, shortAddress, type Detail, type Sheet } from "./ui";
+import { amountHero, caption, details, el, messageBox, quietTitle, type Detail, type Sheet } from "./ui";
 
 export interface ReviewContext {
   network: string;
-  /** The most the network can charge, on chains where the user pays it. */
+  /** The fee limit the transaction sets, on chains where the user pays it. */
   fee?: { amount: string; asset: string };
 }
 
@@ -20,7 +20,7 @@ export function renderReview(view: Sheet, lines: Line[], { network, fee }: Revie
     quietTitle(view.title);
     view.body.append(
       amountHero(first.amount, first.asset),
-      details([{ label: "To", value: shortAddress(first.to), full: first.to, mono: true }, ...context]),
+      details([{ label: "To", value: first.to, mono: true, stacked: true }, ...context]),
     );
   } else {
     const messages = lines.flatMap((line) => (line.kind === "message" ? [line.text] : []));
@@ -34,10 +34,10 @@ export function renderReview(view: Sheet, lines: Line[], { network, fee }: Revie
 
 function lineDetail(line: Exclude<Line, { kind: "message" }>): Detail {
   if (line.kind === "send") {
-    return { label: `Send ${line.amount} ${line.asset}`, value: shortAddress(line.to), full: line.to, mono: true, stacked: true };
+    return { label: `Send ${line.amount} ${line.asset}`, value: line.to, mono: true, stacked: true };
   }
   return line.target
-    ? { label: line.text, value: shortAddress(line.target), full: line.target, mono: true, stacked: true }
+    ? { label: line.text, value: line.target, mono: true, stacked: true }
     : { label: line.text, value: "", stacked: true };
 }
 

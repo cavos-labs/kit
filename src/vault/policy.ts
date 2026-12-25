@@ -12,7 +12,7 @@ export interface Spend {
 export type Line =
   | { kind: "send"; amount: string; asset: string; to: string }
   | { kind: "action"; text: string; target?: string }
-  /** Text the user signs as it is, shown whole. */
+  /** Text the user signs, whole. Characters that would hide something are spelled out. */
   | { kind: "message"; text: string };
 
 export interface ParsedTx {
@@ -22,7 +22,7 @@ export interface ParsedTx {
   lines: Line[];
   /** Signer changes, unknown programs: never inside a limit, so the app's over-limit rule decides. */
   flagged: boolean;
-  /** The most the network can charge on top, for the user to read. Already counted in `spends`. */
+  /** The fee limit the transaction sets, for the user to read. Already counted in `spends`. */
   fee?: { amount: string; asset: string };
 }
 

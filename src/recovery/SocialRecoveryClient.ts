@@ -119,18 +119,17 @@ export class SocialRecoveryClient {
       subject: params.subject,
     });
     if (this.opts.environment) query.set("environment", this.opts.environment);
-    let row: { enrolled?: unknown; wallet_address?: unknown } | null = null;
     const url = new URL("/api/recovery/social/enrollment", this.opts.baseUrl);
     url.search = query.toString();
-    try {
-      const response = await fetch(url, {
-        headers: { Accept: "application/json", Authorization: `Bearer ${params.idToken}` },
-      });
-      if (!response.ok) return null;
-      row = await response.json();
-    } catch {
-      return null;
+    const response = await fetch(url, {
+      headers: { Accept: "application/json", Authorization: `Bearer ${params.idToken}` },
+    });
+    // Not knowing is not "no": taking it for a new user would create a second DEK.
+    if (response.status === 401 || response.status === 429 || response.status >= 500) {
+      throw new Error("kit/social-recovery: Cavos could not check this account. Try again in a moment.");
     }
+    if (!response.ok) return null;
+    const row = (await response.json()) as { enrolled?: unknown; wallet_address?: unknown } | null;
     if (!row?.enrolled || typeof row.wallet_address !== "string" || !row.wallet_address) {
       return null;
     }

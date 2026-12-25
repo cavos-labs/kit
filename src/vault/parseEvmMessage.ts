@@ -16,6 +16,9 @@ export function parseEvmMessage(message: Uint8Array, account: string, origin: st
   if (SIGN_IN.test(decode(message) ?? "")) assertOwnSignIn(decode(message)!, account, origin);
   const tx = emptyParsed("evm");
   tx.flagged = true;
+  if (decode(message) === null) {
+    tx.lines.push({ kind: "action", text: "This is not text anyone can read. It could approve a payment. Sign it only if you know what it is." });
+  }
   tx.lines.push({ kind: "message", text });
   return tx;
 }
@@ -46,7 +49,9 @@ function readable(message: Uint8Array): string {
   return text === null ? bytesToHex(message) : visible(text);
 }
 
-/** Spell out characters that hide or reorder what is around them. */
+/** Spell out characters that hide or reorder what is around them, and blanks long enough to push text out of view. */
 export function visible(text: string): string {
-  return text.replace(/[^\P{C}\n\t]|[\u2028\u2029\u115f\u1160\u3164\uffa0]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+  return text
+    .replace(/[^\P{C}\n\t]|[\u034f\u2028\u2029\u115f\u1160\u2800\u3164\uffa0]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`)
+    .replace(/\s{40,}|(?:[^\S\n]*\n){5,}/g, (blank) => `\n[${blank.length} blank characters]\n`);
 }

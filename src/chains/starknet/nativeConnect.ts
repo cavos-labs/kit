@@ -18,7 +18,7 @@ export async function resolveNativeStarknet(
   return resolveNative<StarknetSpend>({
     ...input,
     chain: "starknet",
-    loadPersisted: input.loadPersisted ?? (() => loadFromWraps("starknet", input, starknetSpendFromSeed)),
+    loadPersisted: input.loadPersisted ?? ((_keyId, claim) => loadFromWraps("starknet", input, starknetSpendFromSeed, claim)),
     importSpend: input.importSpend ?? (async (seed) => starknetSpendFromSeed(seed)),
   });
 }
