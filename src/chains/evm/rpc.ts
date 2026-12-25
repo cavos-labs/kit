@@ -1,6 +1,6 @@
 import { evmNetwork } from "./networks";
 
-/** The node answered, and refused. Anything else that fails may have reached it or not. */
+/** The endpoint answered with an error. It can still have acted on the request: a timeout is reported this way too. */
 export class EvmRpcError extends Error {
   constructor(
     message: string,

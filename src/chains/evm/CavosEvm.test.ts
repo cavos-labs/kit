@@ -110,7 +110,7 @@ describe("CavosEvm", () => {
     await expect(wallet.transfer({ chainId: 8453, to: BOB, amount: 1n })).rejects.toBeInstanceOf(EvmInsufficientFundsError);
     message = "transaction underpriced";
     await expect(wallet.transfer({ chainId: 8453, to: BOB, amount: 1n })).rejects.toThrow("transaction underpriced");
-    node({ eth_estimateGas: () => new RpcRefusal("execution reverted: ERC20: transfer amount exceeds balance") });
+    node({ eth_call: () => toHex(1n, { size: 32 }), eth_estimateGas: () => new RpcRefusal("execution reverted: ERC20: transfer amount exceeds balance") });
     await expect(wallet.transfer({ chainId: 8453, to: BOB, amount: 1n, token: BOB })).rejects.toThrow("execution reverted");
   });
 
@@ -127,6 +127,57 @@ describe("CavosEvm", () => {
     await wallet.transfer({ chainId: 8453, to: BOB, amount: 1n });
     expect(attempts).toHaveLength(2);
     expect(attempts[0]).toBe(attempts[1]);
+  });
+
+  it.each(["request timed out", "Internal error", "nonce too low"])(
+    "does not report a failure when the node took the transaction and answered: %s",
+    async (message) => {
+      const taken = new Set<string>();
+      node({
+        eth_sendRawTransaction: ([raw]) => {
+          taken.add(raw as string);
+          return new RpcRefusal(message);
+        },
+        eth_getTransactionByHash: ([hash]) => (taken.size ? { hash } : null),
+      });
+      const wallet = await connect();
+      expect(await wallet.transfer({ chainId: 8453, to: BOB, amount: 1n })).toMatch(/^0x/);
+      expect(taken.size).toBe(1);
+
+      node({ eth_sendRawTransaction: () => new RpcRefusal(message) });
+      await expect(wallet.transfer({ chainId: 8453, to: BOB, amount: 1n })).rejects.toBeInstanceOf(EvmBroadcastUnknownError);
+    },
+  );
+
+  it("sends no token transfer that would move nothing", async () => {
+    let answer = "0x";
+    let code = "0x";
+    const { sent } = node({ eth_call: () => answer, eth_getCode: () => code });
+    const wallet = await connect();
+    const pay = () => wallet.transfer({ chainId: 8453, to: BOB, amount: 1n, token: BOB });
+    await expect(pay()).rejects.toThrow("is not a token on Base");
+    answer = toHex(0n, { size: 32 });
+    await expect(pay()).rejects.toThrow("refuses this transfer");
+    expect(sent).toHaveLength(0);
+    answer = "0x"; // Tokens such as USDT on Ethereum return nothing.
+    code = "0x60";
+    await pay();
+    answer = toHex(1n, { size: 32 });
+    await pay();
+    expect(sent).toHaveLength(2);
+  });
+
+  it("tells a receipt it could not read from one that is not there", async () => {
+    const wallet = await connect();
+    const wait = () => wallet.waitForReceipt(8453, "0xabc", { timeoutMs: 0 });
+    node({ eth_getTransactionReceipt: () => null });
+    await expect(wait()).rejects.toThrow("may still go through");
+    node({ eth_getTransactionReceipt: () => new RpcRefusal("invalid api key") });
+    await expect(wait()).rejects.toThrow("could not check 0xabc on Base: invalid api key");
+    node({ eth_getTransactionReceipt: () => ({ status: "0x00", blockNumber: "0x1" }) });
+    expect((await wait()).status).toBe("reverted");
+    node({ eth_getTransactionReceipt: () => ({ blockNumber: "0x1" }) });
+    await expect(wait()).rejects.toThrow("did not say whether");
   });
 
   it("says the transaction may have been sent when it cannot tell", async () => {

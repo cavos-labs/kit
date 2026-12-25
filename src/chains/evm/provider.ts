@@ -113,7 +113,9 @@ export function createEvmProvider(wallet: CavosEvm, initialChainId: number): Evm
     }
     const number = (field: string) => (tx[field] === undefined || tx[field] === null ? undefined : quantity(tx[field], field));
     const data = tx.data ?? tx.input;
-    const [value, gas, maxFeePerGas, maxPriorityFeePerGas, nonce] = ["value", "gas", "maxFeePerGas", "maxPriorityFeePerGas", "nonce"].map(number);
+    // Older pages set one price for everything, which caps the tip too.
+    const gasPrice = number("gasPrice");
+    const [value, gas, maxFeePerGas = gasPrice, maxPriorityFeePerGas = gasPrice, nonce] = ["value", "gas", "maxFeePerGas", "maxPriorityFeePerGas", "nonce"].map(number);
     return [
       { chainId, to: tx.to, ...(value === undefined ? {} : { value }), ...(data ? { data: data as string } : {}) },
       {

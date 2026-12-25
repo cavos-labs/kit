@@ -92,8 +92,8 @@ export class EvmInsufficientFundsError extends Error {
 }
 
 /**
- * The transaction was signed, but no answer came when sending it, so it may
- * have been sent. Look `hash` up before trying again, or the user could pay twice.
+ * The transaction was signed, but the network did not say clearly whether it
+ * took it, so it may have been sent. Look `hash` up before trying again, or the user could pay twice.
  */
 export class EvmBroadcastUnknownError extends Error {
   constructor(
@@ -240,8 +240,10 @@ export class CavosEvm {
     opts?: EvmExecuteOptions,
   ): Promise<string> {
     const { chainId, to, amount, token } = params;
+    if (typeof amount !== "bigint") throw new Error("kit/evm: amount must be a bigint, in the asset's smallest unit");
     if (!token) return this.execute({ chainId, to, value: amount }, opts);
     const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to as Hex, amount] });
+    await this.assertTokenMoves(chainId, token, data);
     return this.execute({ chainId, to: token, data }, opts);
   }
 
@@ -285,18 +287,32 @@ export class CavosEvm {
     return signer.signTypedData(readEvmTypedData(typedData, chainId));
   }
 
-  /** Wait until the transaction is in a block. Throws if that takes longer than `timeoutMs`. */
+  /**
+   * Wait until the transaction is in a block. Throws if that takes longer than
+   * `timeoutMs`, which does not mean it failed: it can still go through, so
+   * sending another one could pay twice.
+   */
   async waitForReceipt(chainId: number, hash: string, { timeoutMs = 120_000 } = {}): Promise<EvmReceipt> {
     const rpc = this.rpc(chainId);
     const deadline = Date.now() + timeoutMs;
+    const { name } = evmNetwork(chainId);
     for (;;) {
+      let failure: unknown;
       const receipt = await rpc
         .request<{ status?: Hex; blockNumber: Hex } | null>("eth_getTransactionReceipt", [hash])
-        .catch(() => null);
+        .catch((error: unknown) => {
+          failure = error;
+          return null;
+        });
       if (receipt) {
-        return { hash, status: receipt.status === "0x0" ? "reverted" : "success", blockNumber: BigInt(receipt.blockNumber) };
+        const status = Number(receipt.status);
+        if (status !== 0 && status !== 1) throw new Error(`kit/evm: ${name} did not say whether ${hash} worked`);
+        return { hash, status: status === 1 ? "success" : "reverted", blockNumber: BigInt(receipt.blockNumber) };
       }
-      if (Date.now() >= deadline) throw new Error(`kit/evm: ${hash} is not in a block on ${evmNetwork(chainId).name} yet`);
+      if (Date.now() >= deadline) {
+        if (failure === undefined) throw new Error(`kit/evm: ${hash} is not in a block on ${name} yet; it may still go through`);
+        throw new Error(`kit/evm: could not check ${hash} on ${name}: ${failure instanceof Error ? failure.message : String(failure)}`);
+      }
       await new Promise((resolve) => setTimeout(resolve, RECEIPT_POLL_MS));
     }
   }
@@ -344,26 +360,35 @@ export class CavosEvm {
 
   private async broadcast({ chainId, raw, hash, nonce }: EvmSignedTransaction & { nonce: number }): Promise<void> {
     const rpc = this.rpc(chainId);
-    const send = async () => {
+    const send = async (): Promise<unknown> => {
       try {
         await rpc.request("eth_sendRawTransaction", [raw]);
+        return undefined;
       } catch (error) {
-        if (!(error instanceof EvmRpcError) || !ALREADY_SENT.test(error.message)) throw error;
+        return error instanceof EvmRpcError && ALREADY_SENT.test(error.message) ? undefined : error;
       }
     };
-    try {
-      await send();
-    } catch (first) {
-      if (first instanceof EvmRpcError) return this.explain(first, chainId, await this.balance(chainId));
-      // No answer. The same bytes can only ever count once, so send them again.
-      try {
-        await send();
-      } catch (second) {
-        // "Nonce too low" now means the first attempt arrived, or something else took its place.
-        if (!(await this.known(rpc, hash))) throw new EvmBroadcastUnknownError(chainId, hash, raw, second);
-      }
+    const first = await send();
+    if (first !== undefined && !(await this.known(rpc, hash))) {
+      if (first instanceof EvmRpcError && NOT_TAKEN.test(first.message)) return this.explain(first, chainId, await this.balance(chainId));
+      // Any other error can come after the node took it. The same bytes can only ever count once, so send them again.
+      const second = await send();
+      if (second !== undefined && !(await this.known(rpc, hash))) throw new EvmBroadcastUnknownError(chainId, hash, raw, second);
     }
     this.sent.set(chainId, { nonce, at: Date.now() });
+  }
+
+  /** A call to an address with no contract succeeds and moves nothing, and some tokens answer `false` instead of failing. */
+  private async assertTokenMoves(chainId: number, token: string, data: Hex): Promise<void> {
+    const rpc = this.rpc(chainId);
+    const result = await rpc.request<Hex>("eth_call", [{ from: this.address, to: token, data }, "latest"]);
+    if (result === "0x") {
+      if ((await rpc.request<Hex>("eth_getCode", [token, "latest"])) === "0x") {
+        throw new Error(`kit/evm: ${token} is not a token on ${evmNetwork(chainId).name}`);
+      }
+    } else if (BigInt(result) === 0n) {
+      throw new Error(`kit/evm: the token ${token} refuses this transfer`);
+    }
   }
 
   private async known(rpc: EvmRpc, hash: string): Promise<boolean> {
@@ -406,7 +431,7 @@ export class CavosEvm {
 
   private async estimateGas(rpc: EvmRpc, { to, value = 0n, data = "0x" }: EvmCall): Promise<bigint> {
     const estimate = BigInt(await rpc.request<Hex>("eth_estimateGas", [{ from: this.address, to, value: toHex(value), data }]));
-    // A contract may need a little more by the time it runs. Unused gas is not charged.
+    // A contract may need a little more by the time it runs. Unused gas is not charged, except on Monad.
     return estimate === 21_000n ? estimate : (estimate * 12n) / 10n;
   }
 
@@ -446,6 +471,14 @@ export class CavosEvm {
     return this.signer;
   }
 }
+
+/**
+ * How nodes say they did not take a transaction. A message that is not here
+ * counts as unclear, "nonce too low" included: it is also the answer when an
+ * endpoint tries twice and the first one arrived.
+ */
+const NOT_TAKEN =
+  /insufficient (funds|balance)|underpriced|intrinsic gas|less than block base fee|exceeds block gas limit|exceeds the configured cap|exceeds? (the )?(balance|allowance)/i;
 
 /** How nodes say they already have this exact transaction. */
 const ALREADY_SENT = /already known|already imported|known transaction|already in mempool|tx already in/i;
