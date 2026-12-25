@@ -3,7 +3,7 @@ import { zeroize, type Ed25519Seed, type MasterDEK } from "./dek";
 import { deriveSeed, nativeAddress, parseAppSalt, type NativeChain } from "./derive";
 import { deviceFactorFromUnwrapKey } from "./factor";
 import { idbWrapStore } from "./idbWrapStore";
-import { chainSlot, findDek, holdsAnyWrap, sharedSlot } from "./localWraps";
+import { chainSlot, findDek, holdsAnyWrap, sharedOriginSlot, sharedSlot } from "./localWraps";
 import type { ResolveNativeInput } from "./nativeAccount";
 
 /**
@@ -60,17 +60,22 @@ export async function loadFromWraps<S extends { address(): string }>(
  * Versions before 0.8 could create two DEKs for a user who connected several
  * chains at once and keep only the last. Starknet then registered an address
  * from the lost one, and from the next visit on opened the one derived from the
- * kept DEK. The user's funds are in the latter.
+ * kept DEK. The user's funds are in the latter. A shared DEK this version wrote
+ * never opened such an account, so it is not used.
  */
 export async function loadFromSharedWrap<S extends { address(): string }>(
   chain: NativeChain,
   input: Omit<ResolveNativeInput<S>, "chain">,
   fromSeed: (seed: Ed25519Seed) => S,
 ): Promise<S | null> {
+  const { userId } = input.identity;
   const wraps = await openWraps(chain, input, fromSeed);
-  const wrap = await wraps?.store.get(sharedSlot(input.identity.userId));
-  const dek = wrap && (await wraps!.unwrap(wrap).catch(() => null));
-  return dek ? wraps!.spendFrom(dek) : null;
+  const wrap = await wraps?.store.get(sharedSlot(userId));
+  if (!wraps || !wrap) return null;
+  const ours = await wraps.store.get(sharedOriginSlot(userId));
+  if (ours && Buffer.from(ours).equals(Buffer.from(wrap))) return null;
+  const dek = await wraps.unwrap(wrap).catch(() => null);
+  return dek ? wraps.spendFrom(dek) : null;
 }
 
 /** What this device holds of the user, or null when it cannot open any of it. */

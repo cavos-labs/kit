@@ -5,7 +5,7 @@ import {
   type AppSalt,
   type NativeChain,
 } from "./derive";
-import { chainSlot, findDek, sharedSlot } from "./localWraps";
+import { chainSlot, findDek, sharedOriginSlot, sharedSlot } from "./localWraps";
 import { parseWrappedDEK, type WrappedDEK } from "./wrap";
 
 /** New device, no local wrap, and nothing that can restore one. */
@@ -223,6 +223,7 @@ export async function ensureEnclave(input: EnclaveEnsureInput): Promise<ReadySec
 
   async function share(current: WrappedDEK): Promise<void> {
     if (sharedInUse) return;
+    await store.put(sharedOriginSlot(userId), current);
     await store.put(sharedSlot(userId), current);
     sharedInUse = true;
   }

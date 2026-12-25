@@ -231,6 +231,18 @@ describe("users who already have two secrets", () => {
   });
 });
 
+describe("a device that never opened the user's Starknet account", () => {
+  it("shows its registered address without a key, also after creating another chain here", async () => {
+    const user = newUser();
+    const registered = nativeAddress(generateMasterDEK(), "starknet", salt);
+    await user.register("starknet", registered);
+    const device = new Device();
+    const alone = { recovery: undefined, credential: undefined };
+    await device.connect(user, "evm", alone);
+    expect(await device.connect(user, "starknet", alone)).toEqual({ address: registered, spend: null, isNewAccount: false });
+  });
+});
+
 /** An app that recovers with a passkey, or with nothing at all. */
 describe("a chain added without the enclave", () => {
   const without = { recovery: undefined, credential: undefined };

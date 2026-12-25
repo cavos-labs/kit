@@ -15,6 +15,9 @@ export const sharedSlot = (userId: string): string => userId;
 export const chainSlot = (userId: string, chain: NativeChain, appSalt: AppSalt): string =>
   `${chain}|${Buffer.from(appSalt.subarray(0, 8)).toString("hex")}|${userId}`;
 
+/** A copy of the shared wrap when this version wrote it: what an older one left there has none. */
+export const sharedOriginSlot = (userId: string): string => `shared-origin|${userId}`;
+
 export interface LocalWraps {
   store: WrapStore;
   userId: string;
@@ -59,5 +62,5 @@ export async function holdsAnyWrap(wraps: LocalWraps): Promise<boolean> {
 }
 
 export async function clearAllWraps(wraps: LocalWraps): Promise<void> {
-  for (const slot of slotsOf(wraps)) await wraps.store.clear(slot);
+  for (const slot of [...slotsOf(wraps), sharedOriginSlot(wraps.userId)]) await wraps.store.clear(slot);
 }

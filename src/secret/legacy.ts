@@ -6,7 +6,7 @@ import { StrKey } from "@stellar/stellar-sdk";
 import { nativeAddress, parseAppSalt, unknownChain, type NativeChain } from "./derive";
 import { deviceFactorFromUnwrapKey } from "./factor";
 import { idbWrapStore } from "./idbWrapStore";
-import { findDek, holdsAnyWrap } from "./localWraps";
+import { clearAllWraps, findDek, holdsAnyWrap } from "./localWraps";
 
 /**
  * Before the vault, the kit kept the spend key, the device unwrap key and the
@@ -41,7 +41,9 @@ export async function dropLegacyCopies(
     await wraps.store.clear(held.slot);
   }
   // The device key goes last: any wrap still here needs it.
-  if (!(await holdsAnyWrap(wraps))) await WebCryptoDeviceUnwrapKey.remove(unwrapKeyId);
+  if (await holdsAnyWrap(wraps)) return;
+  await clearAllWraps(wraps);
+  await WebCryptoDeviceUnwrapKey.remove(unwrapKeyId);
 }
 
 /** The address a stored Ed25519 control key opens; null on a chain that never stored one. */
