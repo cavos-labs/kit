@@ -100,7 +100,7 @@
     "@turnkey/sdk-browser": "^6.1.1",
     "buffer": "^6.0.3",
     "starknet": "^10.5.0",
-    "viem": "2.54.1"
+    "viem": "2.58.15"
   },
   "peerDependencies": {
     "@expo/config-plugins": ">=7",

@@ -32,6 +32,19 @@ included, so update both.
 - With Protected sign-in on, the vault opens a wallet only for a sign-in it completed
   itself. Tokens from your own identity provider work as before.
 - A spending limit applies only to its own chain, and an unknown chain is an error.
+- **One chain that cannot open no longer blocks the others.** `connect` fails only
+  when the default chain does. `session.chains` lists the chains that opened, and
+  `session.wallet(chain)` throws the reason for one that did not.
+- A user who turned recovery off gets no second key on a new device, and a failed
+  recovery seal no longer blocks a wallet this device already opens.
+- **The approval window shows more**: memos, the calls inside a Stellar contract
+  call, where a closed account's balance goes, what a Solana token instruction
+  gives away, the whole of a Starknet typed message, and totals for long lists.
+  Stellar sign-ins to other services, and data entries the kit did not write, now
+  ask first. A Stellar fee above 0.01 XLM counts as spent.
+- An EVM transfer checks first that the token accepts it. When a network's answer
+  to a broadcast is unclear, `EvmBroadcastUnknownError` carries the hash: check it
+  before sending again.
 
 ## 0.7.1
 
