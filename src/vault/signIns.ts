@@ -2,9 +2,7 @@ import type { WebCryptoLoginKey } from "../auth/loginKey";
 import { base64UrlToBytes, bytesToUtf8 } from "../crypto/encoding";
 import { createSocialRecoveryCredential, type SocialRecoveryCredential } from "../recovery/SocialRecoveryCredential";
 
-/** A sign-in the vault's own window completed. */
 export interface HeldSignIn {
-  /** Authenticates the user to Cavos. */
   token: string;
   /** Lets the enclave restore a wallet. Only until the page reloads: the key is never stored. */
   proof?: { credential: SocialRecoveryCredential; key: WebCryptoLoginKey };

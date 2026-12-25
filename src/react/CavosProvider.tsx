@@ -248,7 +248,6 @@ export interface CavosContextValue {
   /** Last unrecoverable auth/connect error surfaced to the UI (e.g. a failed
    * OAuth callback). Null while things are healthy. Cleared on a new attempt. */
   authError: string | null;
-  /** Whether `login` opens a window and leaves this page in place. */
   loginOpensWindow: boolean;
   /** Clear `authError` (e.g. when the user starts a new login attempt). */
   clearAuthError: () => void;

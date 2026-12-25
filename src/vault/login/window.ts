@@ -40,7 +40,6 @@ export function startVaultLogin(): void {
   );
 }
 
-/** Meet the vault frame, then leave for the provider. */
 async function begin(): Promise<null> {
   const opener = window.opener as Window | null;
   if (!opener) throw new Error("kit/vault: this window was not opened by an app, or the app's Cross-Origin-Opener-Policy cut it off");

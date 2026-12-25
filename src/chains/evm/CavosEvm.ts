@@ -28,7 +28,6 @@ export interface ConnectEvmOptions {
   environment?: "development" | "production";
   backendUrl?: string;
   registry?: WalletRegistry;
-  /** RPC endpoints by chain id. A network without one uses a public endpoint. */
   rpcUrls?: Readonly<Record<number, string>>;
   credential?: SocialRecoveryCredential;
   socialRecovery?: SocialRecoveryClient;
@@ -40,13 +39,11 @@ export interface ConnectEvmOptions {
   vault?: VaultClient;
 }
 
-/** What to do on a network. */
 export interface EvmCall {
   chainId: number;
   to: string;
   /** Native asset to send along, in wei. */
   value?: bigint;
-  /** `0x`-prefixed call data. */
   data?: string;
 }
 
@@ -124,7 +121,6 @@ export class CavosEvm {
   readonly address: string;
   readonly network: EvmEnvironment;
   isNewAccount = false;
-  /** The account needs no deployment on any network. */
   readonly isDeployed = true;
   onAuthorizationNeeded?: () => Promise<void>;
   readonly status: ConnectStatus;
@@ -251,7 +247,6 @@ export class CavosEvm {
     });
   }
 
-  /** Sign without sending. */
   async signTransaction(call: EvmCall, opts?: EvmExecuteOptions): Promise<EvmSignedTransaction> {
     return this.inOrder(call.chainId, async () => {
       const { nonce: _nonce, ...signed } = await this.prepare(call, opts);
@@ -266,7 +261,6 @@ export class CavosEvm {
     return { gas, maxFeePerGas, maxPriorityFeePerGas, max: gas * maxFeePerGas };
   }
 
-  /** EIP-191 `personal_sign`. */
   async signMessage(message: string | Uint8Array): Promise<MessageSignature> {
     const bytes = typeof message === "string" ? utf8ToBytes(message) : message;
     const signature = await this.requireSigner().signMessage(bytes);
@@ -303,7 +297,6 @@ export class CavosEvm {
     return createEvmProvider(this, chainId);
   }
 
-  /** Read from a network with any JSON-RPC method that does not sign. */
   request<T>(chainId: number, method: string, params?: readonly unknown[]): Promise<T> {
     return this.rpc(chainId).request<T>(method, params);
   }

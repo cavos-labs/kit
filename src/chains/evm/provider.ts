@@ -6,7 +6,6 @@ import { EvmRpcError } from "./rpc";
 
 type Listener = (payload: unknown) => void;
 
-/** EIP-1193. */
 export interface EvmProvider {
   request(args: { method: string; params?: unknown }): Promise<unknown>;
   on(event: string, listener: Listener): EvmProvider;

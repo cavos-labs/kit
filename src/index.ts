@@ -145,7 +145,6 @@ export {
   type AccountEnvelope,
 } from "./chains/stellar/datamap";
 
-// EVM: one plain account (EOA) on every network
 export * from "./evm";
 
 // Low-level crypto / encoding (advanced use)

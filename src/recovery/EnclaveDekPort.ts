@@ -6,7 +6,6 @@ import { LOGIN_RELEASE_MISMATCH, type SocialRecoveryClient } from "./SocialRecov
 
 export function toEnclaveDekPort(
   client: Pick<SocialRecoveryClient, "enroll" | "recover" | "lookupDekEnrollment">,
-  /** The registry network this wallet is being opened on. */
   network?: string,
 ): EnclaveDekPort {
   return {

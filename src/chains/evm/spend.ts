@@ -10,11 +10,8 @@ import { evmAddress, type EvmPrivateKey } from "./keys";
  */
 export interface EvmSigner {
   address(): string;
-  /** The signed EIP-1559 transaction, serialized. */
   signTransaction(request: EvmTransactionRequest): Promise<string>;
-  /** EIP-712. */
   signTypedData(data: EvmTypedData): Promise<string>;
-  /** EIP-191 `personal_sign`. */
   signMessage(message: Uint8Array): Promise<string>;
 }
 

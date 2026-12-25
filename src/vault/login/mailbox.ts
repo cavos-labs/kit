@@ -15,7 +15,6 @@ export type LoginResult =
   | { kind: "grant"; provider: "github" | "telegram"; grant: string }
   | { kind: "refused" };
 
-/** The half of `ChannelClientKey` that opens a result. */
 interface OpeningKey {
   publicKeyRaw(): Uint8Array;
   deriveSharedSecret(peerPublicRaw: Uint8Array): Promise<Uint8Array>;

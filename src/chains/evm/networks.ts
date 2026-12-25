@@ -127,7 +127,6 @@ export const EVM_NETWORKS: readonly EvmNetwork[] = [
 
 const BY_ID: ReadonlyMap<number, EvmNetwork> = new Map(EVM_NETWORKS.map((network) => [network.id, network]));
 
-/** The network with this chain id. Throws for one the kit does not know. */
 export function evmNetwork(chainId: number): EvmNetwork {
   const network = BY_ID.get(chainId);
   if (!network) throw new Error(`kit/evm: chain id ${JSON.stringify(chainId)} is not a supported network`);

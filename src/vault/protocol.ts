@@ -25,7 +25,6 @@ export function isSignInRequired(error: unknown): boolean {
 }
 
 export type VaultChain = NativeChain;
-/** The providers a sign-in window can take a user to. */
 export type VaultLoginProvider = "google" | "apple" | "github" | "telegram";
 
 /** Who signed in. All the page learns: the provider's token stays in the vault. */
@@ -105,7 +104,6 @@ export interface VaultMethods {
   signEvmTransaction(params: { handle: string; transaction: EvmTransactionRequest }): string;
   /** `chainId` is the network the page is on; the data must name the same one. */
   signEvmTypedData(params: { handle: string; typedData: EvmTypedData; chainId: number }): string;
-  /** EIP-191 `personal_sign`. */
   signEvmMessage(params: { handle: string; message: Uint8Array }): string;
   forget(params: { userId: string; appSalt: string }): void;
   /**
@@ -126,7 +124,6 @@ export interface VaultMethods {
   consent(params: { userId: string; appSalt: string; challenge: string }): ConsentProof | null;
   /** Once the user confirms in the vault, delete the account at Cavos and this browser's copy of it. */
   deleteAccount(params: AccountParams): void;
-  /** Once the user confirms in the vault, turn enclave recovery on or off. */
   setRecovery(params: AccountParams & { enabled: boolean }): void;
   /** Remove this browser's copy of the account: its keys and wraps. */
   erase(params: { userId: string; appSalt: string }): void;

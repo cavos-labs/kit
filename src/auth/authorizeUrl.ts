@@ -4,7 +4,6 @@
  * token issued for any others could be redeemed by someone else.
  */
 
-/** Whether `url` is Google's or Apple's authorize page, asked for with this login's nonce. */
 export function isOidcAuthorizeUrl(
   url: unknown,
   provider: "google" | "apple",
@@ -20,7 +19,6 @@ export function isOidcAuthorizeUrl(
   }
 }
 
-/** Whether `url` is GitHub's authorize page, asked for with exactly this PKCE challenge. */
 export function isGitHubAuthorizeUrl(url: unknown, challenge: string): url is string {
   if (typeof url !== "string") return false;
   try {
@@ -37,7 +35,6 @@ export function isGitHubAuthorizeUrl(url: unknown, challenge: string): url is st
   }
 }
 
-/** Whether `url` is Telegram's authorize page, asked for with exactly this challenge, nonce and scope. */
 export function isTelegramAuthorizeUrl(url: unknown, challenge: string, nonceMatches: (nonce: string) => boolean): url is string {
   if (typeof url !== "string") return false;
   try {

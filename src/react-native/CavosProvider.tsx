@@ -29,7 +29,6 @@ export interface CavosConfig {
   paymasterApiKey?: string;
   authBackendUrl?: string;
   rpcUrl?: string;
-  /** EVM RPC endpoints by chain id. */
   evmRpcUrls?: Readonly<Record<number, string>>;
   redirectUri: string;
   rpId: string;

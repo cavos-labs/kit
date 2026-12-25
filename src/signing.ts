@@ -95,7 +95,6 @@ export interface SolanaSignedTransaction {
 export interface EvmSignedTransaction {
   chain: "evm";
   chainId: number;
-  /** Serialized transaction, for `eth_sendRawTransaction`. */
   raw: string;
   /** The transaction's hash, known before it is sent. */
   hash: string;

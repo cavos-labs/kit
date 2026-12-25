@@ -39,7 +39,6 @@ export function evmKeyFromSeed(seed: Uint8Array): EvmPrivateKey {
 
 /** The account of `key`, checksummed (EIP-55). The same on every EVM network. */
 export function evmAddress(key: EvmPrivateKey): string {
-  // The first byte only says the point is uncompressed.
   const publicKey = secp256k1.getPublicKey(key, false).subarray(1);
   return checksumAddress(bytesToHex(keccak_256(publicKey).subarray(12)));
 }

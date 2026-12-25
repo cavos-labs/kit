@@ -8,7 +8,6 @@ import { LOGIN_TTL_MS, type LoginOffer } from "./offer";
 export type PendingLogin = Pick<LoginOffer, "nonce" | "provider" | "publicKey" | "mailbox">;
 
 const PREFIX = "cavos-vault-login:";
-/** This window's own login, for answers that do not name one. */
 const CURRENT = "cavos-vault-login-current";
 
 type Stored = PendingLogin & { expiresAt: number };

@@ -183,7 +183,6 @@ export class VaultClient {
     return this.call("deleteAccount", params);
   }
 
-  /** The user confirms in the vault. */
   setRecovery(params: VaultParams<"setRecovery">): Promise<void> {
     return this.call("setRecovery", params);
   }

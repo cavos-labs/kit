@@ -12,7 +12,6 @@ export interface EvmTransactionRequest {
   nonce: number;
   to: string;
   value: bigint;
-  /** `0x`-prefixed call data; "0x" for none. */
   data: string;
   gas: bigint;
   maxFeePerGas: bigint;

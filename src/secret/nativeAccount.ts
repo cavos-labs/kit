@@ -22,7 +22,6 @@ export interface ResolveNativeInput<S extends { address(): string } = Ed25519Spe
   identity: Identity;
   appSalt: string;
   registry: WalletRegistry;
-  /** The network `registry` files the wallet under. */
   network?: string;
   credential?: SocialRecoveryCredential;
   socialRecovery?: SocialRecoveryClient;
