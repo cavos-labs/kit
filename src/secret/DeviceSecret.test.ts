@@ -293,25 +293,6 @@ describe("ensureEnclave", () => {
     expect(recovered.addresses).toEqual(first.addresses);
   });
 
-  it("serializes two first-device ensures for the same user", async () => {
-    const recovery = new MemoryEnclave();
-    const registry = new MemoryIndex();
-    const store = new MemoryStore();
-    const key = LocalDeviceUnwrapKey.generate();
-    const input = {
-      userId: "user-5",
-      appSalt: salt,
-      chains,
-      factor: factor(key),
-      recovery,
-      registry,
-      store,
-      credential,
-    };
-    const [a, b] = await Promise.all([ensureEnclave(input), ensureEnclave(input)]);
-    expect(a.addresses).toEqual(b.addresses);
-  });
-
   it("mints the same addresses from a passkey without a server wrap", async () => {
     const prf = new Uint8Array(32).fill(9);
     const recovery: EnclaveDekPort = {

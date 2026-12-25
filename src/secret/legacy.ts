@@ -1,10 +1,12 @@
 import { WebCryptoControlKey } from "../chains/stellar/WebCryptoControlKey";
 import { WebCryptoDeviceUnwrapKey } from "../chains/stellar/WebCryptoDeviceUnwrapKey";
-import { parseMasterDEK, zeroize } from "./dek";
+import { zeroize } from "./dek";
 import { PublicKey } from "@solana/web3.js";
 import { StrKey } from "@stellar/stellar-sdk";
 import { nativeAddress, parseAppSalt, type NativeChain } from "./derive";
+import { deviceFactorFromUnwrapKey } from "./factor";
 import { idbWrapStore } from "./idbWrapStore";
+import { chainSlot, holdsAnyWrap, openSlot, sharedSlot } from "./localWraps";
 
 /**
  * Before the vault, the kit kept the spend key, the device unwrap key and the
@@ -29,17 +31,18 @@ export async function dropLegacyCopies(
 
   const unwrapKeyId = `${userId}:${appSalt}`;
   const unwrap = await WebCryptoDeviceUnwrapKey.load({ keyId: unwrapKeyId });
+  if (!unwrap) return;
   const store = idbWrapStore();
-  const wrap = await store.get(userId);
-  if (!unwrap || !wrap) return;
-  const dek = parseMasterDEK(await unwrap.unwrap(wrap));
-  try {
-    if (nativeAddress(dek, chain, parseAppSalt(appSalt)) !== vaultAddress) return;
-  } finally {
-    zeroize(dek);
+  const factor = deviceFactorFromUnwrapKey(unwrap);
+  for (const slot of [chainSlot(userId, chain), sharedSlot(userId)]) {
+    const held = await openSlot(store, slot, factor.unwrap);
+    if (!held) continue;
+    const opensVaultAccount = nativeAddress(held.dek, chain, parseAppSalt(appSalt)) === vaultAddress;
+    zeroize(held.dek);
+    if (opensVaultAccount) await store.clear(slot);
   }
-  await WebCryptoDeviceUnwrapKey.remove(unwrapKeyId);
-  await store.clear(userId);
+  // The device key goes last: any wrap still here needs it.
+  if (!(await holdsAnyWrap(store, userId))) await WebCryptoDeviceUnwrapKey.remove(unwrapKeyId);
 }
 
 function addressOf(chain: NativeChain, publicKey: Uint8Array): string {

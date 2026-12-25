@@ -11,6 +11,7 @@ import { deriveSeed, parseAppSalt, type NativeChain } from "./derive";
 import { ensureEnclave, NO_WRAP_SOURCE } from "./DeviceSecret";
 import type { DeviceFactor, EnclaveDekPort, WrapStore } from "./DeviceSecret";
 import { deviceFactorFromUnwrapKey } from "./factor";
+import { withAccountLock } from "./accountLock";
 import { idbWrapStore } from "./idbWrapStore";
 import { toPasskeyDekPort } from "./PasskeyDekPort";
 import { zeroize, type Ed25519Seed } from "./dek";
@@ -89,8 +90,9 @@ export async function resolveNative<S extends { address(): string } = Ed25519Spe
       credential: recoveryCredential(input),
     });
 
-  const loaded = input.loadPersisted ? await input.loadPersisted(keyId) : null;
-  if (loaded) {
+  const locked = <T>(run: () => Promise<T>) => withAccountLock(scoped(input.identity.userId), run);
+  const load = async () => (input.loadPersisted ? input.loadPersisted(keyId) : null);
+  const loadedAccount = (loaded: S) => {
     // A wallet created before this app used the enclave (on passkeys, or with
     // the host off) was never sealed, so a new device would find nothing to
     // recover. Seal it while this login's proof is fresh. Enroll is idempotent,
@@ -100,50 +102,65 @@ export async function resolveNative<S extends { address(): string } = Ed25519Spe
     // session, a job and a registry claim per chain — about 3.5s of a login
     // that needs none of it to sign.
     if (input.credential && (input.socialRecovery || input.recovery)) {
-      void factor().then(ensure).catch((error: unknown) =>
+      void locked(async () => ensure(await factor())).catch((error: unknown) =>
         console.warn(`[cavos] could not seal this wallet for recovery: ${error instanceof Error ? error.message : error}`),
       );
     }
-    return { address: loaded.address(), spend: loaded, isNewAccount: false };
-  }
+    return { address: loaded.address(), spend: loaded };
+  };
 
-  const deviceFactor = await factor();
+  const held = await load();
+  if (held) return { ...loadedAccount(held), isNewAccount: false };
+
   let existing = false;
   try {
     existing = Boolean(await input.registry.lookup(input.identity.userId));
   } catch {
     existing = false;
   }
-  let ready;
-  try {
-    ready = await ensure(deviceFactor);
-  } catch (error) {
-    const registered = await input.registry.lookup(input.identity.userId);
-    if (
-      registered &&
-      error instanceof Error &&
-      error.message === NO_WRAP_SOURCE
-    ) {
-      return { address: registered.address, spend: null, isNewAccount: false };
+
+  return locked(async () => {
+    // Another connect may have set this account up while this one waited.
+    const arrived = await load();
+    if (arrived) return { ...loadedAccount(arrived), isNewAccount: !existing };
+    const native = await setUp();
+    // Without a key here, the account already existed elsewhere.
+    return { ...native, isNewAccount: !existing && native.spend !== null };
+  });
+
+  async function setUp(): Promise<{ address: string; spend: S | null }> {
+    const deviceFactor = await factor();
+    let ready;
+    try {
+      ready = await ensure(deviceFactor);
+    } catch (error) {
+      const registered = await input.registry.lookup(input.identity.userId);
+      if (
+        registered &&
+        error instanceof Error &&
+        error.message === NO_WRAP_SOURCE
+      ) {
+        return { address: registered.address, spend: null };
+      }
+      throw error;
     }
-    throw error;
-  }
-  const address = ready.addresses[input.chain];
-  if (!address) throw new Error(`kit/${input.chain}: native connect derived no address`);
-  const dek = await deviceFactor.unwrap(ready.wrap);
-  const seed = deriveSeed(dek, input.chain, appSalt);
-  zeroize(dek);
-  try {
-    if (!input.importSpend) {
-      throw new Error(`kit/${input.chain}: native connect needs importSpend`);
+    const address = ready.addresses[input.chain];
+    if (!address) throw new Error(`kit/${input.chain}: native connect derived no address`);
+    const dek = await deviceFactor.unwrap(ready.wrap);
+    const seed = deriveSeed(dek, input.chain, appSalt);
+    zeroize(dek);
+    try {
+      if (!input.importSpend) {
+        throw new Error(`kit/${input.chain}: native connect needs importSpend`);
+      }
+      const spend = await input.importSpend(seed, keyId);
+      if (spend.address() !== address) {
+        throw new Error(`kit/${input.chain}: spend key does not match the derived address`);
+      }
+      return { address, spend };
+    } finally {
+      zeroize(seed);
     }
-    const spend = await input.importSpend(seed, keyId);
-    if (spend.address() !== address) {
-      throw new Error(`kit/${input.chain}: spend key does not match the derived address`);
-    }
-    return { address, spend, isNewAccount: !existing };
-  } finally {
-    zeroize(seed);
   }
 }
 

@@ -5,6 +5,7 @@ import { signConsent, type ConsentProof } from "../account/consent";
 import { DEFAULT_SOCIAL_RECOVERY_ATTESTATION } from "../recovery/attestationDefaults";
 import { SocialRecoveryClient, type AttestationPolicy } from "../recovery/SocialRecoveryClient";
 import { readLocalDek } from "../secret/localDek";
+import { clearAllWraps, holdsAnyWrap } from "../secret/localWraps";
 import { Cavos, deleteDeviceKeys, nativeDeviceUnwrapKey } from "./CavosNative";
 import { NativeCavosAuth, NativeCavosAuthError } from "./NativeCavosAuth";
 import type { MinimumKeySecurity } from "./NativeDeviceUnwrapKey";
@@ -66,7 +67,7 @@ export class CavosClient {
   async restore(): Promise<CavosWallet | null> {
     const identity = await this.auth.restoreIdentity();
     if (!identity) return null;
-    if (!(await nativeWrapStore().get(identity.userId))) return null;
+    if (!(await holdsAnyWrap(nativeWrapStore(), identity.userId))) return null;
     return this.connect(identity, false);
   }
 
@@ -110,7 +111,7 @@ export class CavosClient {
     await account.deleteAccount(challenge, await this.consent(session, challenge));
     const { userId } = session.identity;
     this.session = null;
-    await nativeWrapStore().clear(userId);
+    await clearAllWraps(nativeWrapStore(), userId);
     await deleteDeviceKeys(this.keyId(userId));
     await this.auth.clearStoredIdentity();
   }

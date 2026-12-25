@@ -5,6 +5,7 @@ import { nativeAddress, parseAppSalt, type NativeChain } from "./derive";
 import type { WrapStore } from "./DeviceSecret";
 import { deviceFactorFromUnwrapKey } from "./factor";
 import { idbWrapStore } from "./idbWrapStore";
+import { chainSlot, holdsAnyWrap, openSlot, sharedSlot } from "./localWraps";
 
 export interface LocalDekInput {
   chain: NativeChain;
@@ -22,17 +23,18 @@ export interface LocalDekInput {
 export async function readLocalDek(input: LocalDekInput): Promise<MasterDEK> {
   const scoped = (id: string) => (input.keyScope ? `${input.keyScope}|${id}` : id);
   const store = input.store ?? idbWrapStore(input.keyScope);
-  const wrap = await store.get(input.userId);
   const unwrapKey =
     input.unwrapKey ??
     (await WebCryptoDeviceUnwrapKey.load({ keyId: scoped(`${input.userId}:${input.appSalt}`) }));
-  if (!wrap || !unwrapKey) {
+  if (!unwrapKey || !(await holdsAnyWrap(store, input.userId))) {
     throw new Error("kit/secret: this device does not hold the wallet key. Add the passkey on the device you use to sign.");
   }
-  const dek = await deviceFactorFromUnwrapKey(unwrapKey).unwrap(wrap);
-  if (nativeAddress(dek, input.chain, parseAppSalt(input.appSalt)) !== input.address) {
-    zeroize(dek);
-    throw new Error("kit/secret: the key on this device does not open this wallet");
+  const { unwrap } = deviceFactorFromUnwrapKey(unwrapKey);
+  for (const slot of [chainSlot(input.userId, input.chain), sharedSlot(input.userId)]) {
+    const held = await openSlot(store, slot, unwrap);
+    if (!held) continue;
+    if (nativeAddress(held.dek, input.chain, parseAppSalt(input.appSalt)) === input.address) return held.dek;
+    zeroize(held.dek);
   }
-  return dek;
+  throw new Error("kit/secret: the key on this device does not open this wallet");
 }
