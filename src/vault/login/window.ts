@@ -1,12 +1,14 @@
 import { isGitHubAuthorizeUrl, isOidcAuthorizeUrl, isTelegramAuthorizeUrl } from "../../auth/authorizeUrl";
 import { base64UrlToBytes, bytesToUtf8 } from "../../crypto/encoding";
-import { button, sheet, type Sheet } from "../ui";
+import { FONT } from "../ui";
 import { sealLoginResult, type LoginResult } from "./mailbox";
 import { LOGIN_HELLO, LOGIN_OFFER, type LoginHello, type LoginOffer } from "./offer";
 import { rememberPending, takePending } from "./pending";
 
 const HELLO_EVERY_MS = 150;
 const HELLO_FOR_MS = 20_000;
+/** How long a window gets to close itself before it says it can be closed. */
+const CLOSE_WITHIN_MS = 1_000;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export const CALLBACK_PATH = "/vault/login/callback";
@@ -15,25 +17,25 @@ export const CALLBACK_PATH = "/vault/login/callback";
  * The Cavos window an app opens to sign a user in. It serves two addresses:
  * `/vault/login` takes the login to the provider, and `/vault/login/callback`
  * is where the provider's answer comes back.
+ *
+ * It draws nothing of its own while a login is going well: the user should see
+ * the provider's page and no other.
  */
 export function startVaultLogin(): void {
-  document.body.style.margin = "0";
-  const view = sheet({ overlay: false });
-  const callback = location.pathname === CALLBACK_PATH;
-  view.title.textContent = "Signing you in";
-  view.body.textContent = callback ? "Almost done." : "Taking you to your sign-in page.";
-  (callback ? finish() : begin()).then(
+  // An empty page follows the system's light or dark, as the providers' do.
+  document.documentElement.style.colorScheme = "light dark";
+  (location.pathname === CALLBACK_PATH ? finish() : begin()).then(
     (outcome) => {
       if (!outcome) return;
       window.close();
       // Some browsers keep a window that has visited other sites open.
       const title = outcome === "refused" ? "Sign-in cancelled" : "You're signed in";
-      showEnd(view, title, "You can close this window and go back to the app.");
+      setTimeout(() => say(title, "You can close this window and go back to the app."), CLOSE_WITHIN_MS);
     },
     (error: unknown) => {
       // Left open, so the user can read it.
       console.error("[cavos]", error);
-      showEnd(view, "Sign-in didn't finish", "Close this window and sign in again from the app.");
+      say("Sign-in didn't finish", "Close this window and sign in again from the app.");
     },
   );
 }
@@ -148,10 +150,18 @@ function nonceOf(token: string): string {
   return typeof claims.nonce === "string" ? claims.nonce.slice(claims.nonce.lastIndexOf(".") + 1) : "";
 }
 
-function showEnd(view: Sheet, title: string, body: string): void {
-  view.title.textContent = title;
-  view.body.textContent = body;
-  const close = button("Close", "primary");
-  close.onclick = () => window.close();
-  view.actions.replaceChildren(close);
+/** Plain text on an empty page, for a window the user has to close. */
+function say(title: string, body: string): void {
+  const heading = document.createElement("h1");
+  heading.textContent = title;
+  heading.style.cssText = "margin:0 0 8px;font-size:18px;font-weight:600";
+  const text = document.createElement("p");
+  text.textContent = body;
+  text.style.cssText = "margin:0;font-size:15px;line-height:1.5";
+  const message = document.createElement("main");
+  message.setAttribute("role", "status");
+  message.style.cssText = "max-width:320px;margin:30vh auto 0;padding:0 24px;text-align:center";
+  message.style.fontFamily = FONT;
+  message.append(heading, text);
+  document.body.replaceChildren(message);
 }

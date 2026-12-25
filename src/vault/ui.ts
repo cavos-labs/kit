@@ -11,7 +11,7 @@ const HAIRLINE = "rgba(255, 255, 255, 0.16)";
 const WELL = "rgba(255, 255, 255, 0.08)";
 const SCRIM = "rgba(12, 8, 38, 0.56)";
 const MONO = '"Geist Mono", ui-monospace, "SF Mono", Menlo, monospace';
-const FONT = '"Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
+export const FONT = '"Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
 const EASE_OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
 const EASE_DRAWER = "cubic-bezier(0.32, 0.72, 0, 1)";
 

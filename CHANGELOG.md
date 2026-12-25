@@ -11,8 +11,8 @@ Needs the Cavos backend and vault of the same release. Deploy those first.
   `wallet.provider(chainId)`, a standard provider for wagmi, viem and ethers. The
   user pays network fees; there is no sponsorship on EVM. Set your own RPC
   endpoints with `evmRpcUrls`.
-- **React's `login()` opens a small Cavos window** for Google, Apple, GitHub and
-  Telegram when the vault is on, instead of leaving your page. The page never
+- **React's `login()` opens the provider's page in a small window** for Google,
+  Apple, GitHub and Telegram when the vault is on, instead of leaving your page. The page never
   receives the sign-in token. Call `login()` straight from a click. A site that sends
   `Cross-Origin-Opener-Policy: same-origin` must change it to
   `same-origin-allow-popups`. Without React, use `signInWithVault`.
