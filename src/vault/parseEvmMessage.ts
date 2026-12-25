@@ -31,8 +31,10 @@ function assertOwnSignIn(text: string, account: string, origin: string): void {
 }
 
 function decode(message: Uint8Array): string | null {
+  // Outside the `try`: without a decoder nothing can be checked, so nothing may be signed.
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(message);
+    return decoder.decode(message);
   } catch {
     return null;
   }

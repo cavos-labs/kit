@@ -61,3 +61,23 @@ describe("Cavos.connect on React Native, Starknet", () => {
     await expect(connect()).resolves.toMatchObject({ status: "undeployed" });
   });
 });
+
+describe("Cavos.connect on React Native, EVM", () => {
+  const connectEvm = () =>
+    Cavos.connect({
+      chain: "evm",
+      network: "testnet",
+      identity: { userId: "user-1" },
+      appSalt: "starkovia",
+      registry: new InMemoryWalletRegistry(),
+    });
+
+  it("opens the same account after a relaunch, from the key the other chains use", async () => {
+    await connect();
+    const wrap = storage.get("cavos-kit:dek-wrap:user-1");
+    const first = await connectEvm();
+    expect(first).toMatchObject({ chain: "evm", status: "ready", address: expect.stringMatching(/^0x[0-9a-fA-F]{40}$/) });
+    expect((await connectEvm()).address).toBe(first.address);
+    expect(storage.get("cavos-kit:dek-wrap:user-1")).toBe(wrap);
+  });
+});
