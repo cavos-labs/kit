@@ -2,11 +2,13 @@ import "fake-indexeddb/auto";
 import { loginNonceOf } from "../../auth/loginBinding";
 import { WebCryptoLoginKey } from "../../auth/loginKey";
 import { base64UrlToBytes, bytesToBase64Url, utf8ToBytes } from "../../crypto/encoding";
+import { generateMasterDEK } from "../../secret/dek";
 import { createVaultHandler } from "../host";
 import { memoryLedger } from "../ledger";
 import { STRICT_POLICY } from "../limits";
 import type { ConnectParams, VaultProfile } from "../protocol";
 import { memorySessions } from "../session";
+import { createSignIns } from "../signIns";
 import { createFrameLogin, type FrameLogin } from "./frame";
 import { newMailbox, openLoginResult, sealLoginResult, type LoginResult } from "./mailbox";
 import { LOGIN_HELLO, type LoginOffer } from "./offer";
@@ -160,45 +162,59 @@ describe("the window's record of its sign-ins", () => {
   });
 });
 
-describe("signing in through the vault", () => {
-  async function vault() {
-    const google = await googleSigner();
-    const { login, meet, deliver } = frame();
-    const connects: { token: string | null; credential?: string }[] = [];
-    const handle = createVaultHandler({
-      appId: APP_ID,
-      backendUrl: "https://cavos.test",
-      policy: STRICT_POLICY,
-      identity: { google: [GOOGLE_CLIENT], apple: [] },
-      sessions: memorySessions(),
-      loadKeys: google.keys,
-      ledger: memoryLedger(),
-      confirm: async () => true,
-      consent: async () => true,
-      passkey: () => {
-        throw new Error("unused");
-      },
-      windowLogin: login as FrameLogin,
-      resolveSolana: async (input) => {
-        const seen = (input.registry as unknown as { opts: { authToken(): string | null } }).opts.authToken();
-        connects.push({ token: seen, credential: input.credential?.idToken });
-        return { address: "address", spend: null, isNewAccount: true };
-      },
+async function startVault() {
+  const google = await googleSigner();
+  const { login, meet, deliver } = frame();
+  const consents: string[] = [];
+  const connects: { token: string | null; credential?: string }[] = [];
+  const handle = createVaultHandler({
+    appId: APP_ID,
+    backendUrl: "https://cavos.test",
+    policy: STRICT_POLICY,
+    identity: { google: [GOOGLE_CLIENT], apple: [] },
+    sessions: memorySessions(),
+    loadKeys: google.keys,
+    ledger: memoryLedger(),
+    confirm: async () => true,
+    consent: async (action) => {
+      consents.push(action);
+      return true;
+    },
+    readDek: async () => generateMasterDEK(),
+    passkey: () => {
+      throw new Error("unused");
+    },
+    windowLogin: login as FrameLogin,
+    resolveSolana: async (input) => {
+      const seen = (input.registry as unknown as { opts: { authToken(): string | null } }).opts.authToken();
+      connects.push({ token: seen, credential: input.credential?.idToken });
+      return { address: "address", spend: null, isNewAccount: true };
+    },
+  });
+  const signIn = (provider: "google" | "github" = "google") =>
+    handle({ id: 1, method: "signIn", params: { provider, request: "r" } }) as Promise<VaultProfile>;
+  const connect = (userId: string) =>
+    handle({
+      id: 2,
+      method: "connect",
+      params: { chain: "solana", network: "devnet", appSalt: "s", userId, recovery: "enclave" } as ConnectParams,
     });
-    const signIn = (provider: "google" | "github" = "google") =>
-      handle({ id: 1, method: "signIn", params: { provider, request: "r" } }) as Promise<VaultProfile>;
-    const connect = (userId: string) =>
-      handle({
-        id: 2,
-        method: "connect",
-        params: { chain: "solana", network: "devnet", appSalt: "s", userId, recovery: "enclave" } as ConnectParams,
-      });
-    const forget = (userId: string) => handle({ id: 3, method: "forget", params: { userId, appSalt: "s" } });
-    return { google, meet, deliver, signIn, connect, forget, connects };
-  }
+  const forget = (userId: string) => handle({ id: 3, method: "forget", params: { userId, appSalt: "s" } });
+  /** Sign `sub` in through the window and return the token the vault now holds. */
+  const signedIn = async (sub: string): Promise<string> => {
+    const signing = signIn();
+    const offer = await meet("r");
+    const token = await google.token({ sub, nonce: `${APP_ID}.${offer.nonce}` });
+    await deliver(offer, { kind: "token", token });
+    await signing;
+    return token;
+  };
+  return { google, meet, deliver, signIn, signedIn, connect, forget, connects, handle, consents };
+}
 
+describe("signing in through the vault", () => {
   it("returns who signed in, never the token, and opens the wallet with the token it kept", async () => {
-    const { google, meet, deliver, signIn, connect, forget, connects } = await vault();
+    const { google, meet, deliver, signIn, connect, forget, connects } = await startVault();
     const signing = signIn();
     const offer = await meet("r");
     const token = await google.token({ sub: "u1", email: "a@b.co", name: "Ana", nonce: `${APP_ID}.${offer.nonce}` });
@@ -215,7 +231,7 @@ describe("signing in through the vault", () => {
   });
 
   it("opens nobody else's wallet", async () => {
-    const { google, meet, deliver, signIn, connect } = await vault();
+    const { google, meet, deliver, signIn, connect } = await startVault();
     const signing = signIn();
     const offer = await meet("r");
     await deliver(offer, { kind: "token", token: await google.token({ sub: "u1", nonce: `${APP_ID}.${offer.nonce}` }) });
@@ -229,7 +245,7 @@ describe("signing in through the vault", () => {
     ["a token for another client", { aud: "someone-else", nonce: null }],
     ["an expired token", { exp: 1, nonce: null }],
   ])("refuses %s", async (_name, claims) => {
-    const { google, meet, deliver, signIn, connect } = await vault();
+    const { google, meet, deliver, signIn, connect } = await startVault();
     const signing = signIn();
     const refused = expect(signing).rejects.toThrow();
     const offer = await meet("r");
@@ -240,10 +256,101 @@ describe("signing in through the vault", () => {
   });
 
   it("says so when the user cancels at the provider", async () => {
-    const { meet, deliver, signIn } = await vault();
+    const { meet, deliver, signIn } = await startVault();
     const signing = signIn("github");
     const cancelled = expect(signing).rejects.toThrow("cancelled");
     await deliver(await meet("r"), { kind: "refused" });
     await cancelled;
   });
+});
+
+describe("account changes for a user the vault signed in", () => {
+  const challenge = (action: string) =>
+    `v1.${bytesToBase64Url(utf8ToBytes(JSON.stringify({ kind: "end_user_consent", action })))}.sig`;
+  const realFetch = globalThis.fetch;
+  afterEach(() => void (globalThis.fetch = realFetch));
+
+  /** Cavos's account API: records what it was sent and with whose token. */
+  function cavos(answerWith?: string) {
+    const calls: { path: string; method: string; auth: string; body: Record<string, unknown> }[] = [];
+    globalThis.fetch = (async (input: URL, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const auth = (init.headers as Record<string, string>).Authorization;
+      calls.push({ path: new URL(input).pathname, method: String(init.method), auth, body });
+      return Response.json(body.action ? { challenge: challenge(answerWith ?? String(body.action)) } : { recovery: "off" });
+    }) as typeof fetch;
+    return calls;
+  }
+
+  it("are confirmed, signed and sent from the vault with the token it kept", async () => {
+    const { signedIn, connect, handle, consents } = await startVault();
+    const token = await signedIn("u1");
+    await connect("u1");
+    const calls = cavos();
+    const reply = await handle({ id: 4, method: "setRecovery", params: { userId: "u1", appSalt: "s", enabled: false } });
+    expect(reply).toBeUndefined();
+    expect(consents).toEqual(["disable_recovery"]);
+    expect(calls.map((c) => c.path)).toEqual(["/api/end-users/me/challenge", "/api/end-users/me/recovery"]);
+    expect(calls.every((c) => c.auth === `Bearer ${token}`)).toBe(true);
+    expect(calls[1].body).toMatchObject({ enabled: false, proof: { chain: "solana" } });
+  });
+
+  it("delete the account and then this browser's copy", async () => {
+    const { signedIn, connect, handle } = await startVault();
+    await signedIn("u1");
+    await connect("u1");
+    const calls = cavos();
+    await handle({ id: 4, method: "deleteAccount", params: { userId: "u1", appSalt: "s" } });
+    expect(calls[1]).toMatchObject({ path: "/api/end-users/me", method: "DELETE" });
+    await expect(handle({ id: 5, method: "erase", params: { userId: "u1", appSalt: "s" } })).rejects.toThrow("sign in");
+  });
+
+  it("need a sign-in, and consent to exactly what was asked", async () => {
+    const { signedIn, connect, handle, consents } = await startVault();
+    const calls = cavos("delete_account");
+    const turnOff = () => handle({ id: 4, method: "setRecovery", params: { userId: "u1", appSalt: "s", enabled: false } });
+    await expect(turnOff()).rejects.toThrow("sign in to open this wallet");
+    expect(calls).toHaveLength(0);
+    globalThis.fetch = realFetch;
+    await signedIn("u1");
+    await connect("u1");
+    cavos("delete_account");
+    await expect(turnOff()).rejects.toThrow("consent to something else");
+    expect(consents).toHaveLength(0);
+  });
+});
+
+describe("the sign-ins the vault holds", () => {
+  const token = (exp: number) =>
+    ["{}", JSON.stringify({ iss: "https://accounts.google.com", exp }), "s"].map((p) => bytesToBase64Url(utf8ToBytes(p))).join(".");
+
+  it("survive a reload as a token only, per app, until it expires or the user signs out", async () => {
+    const storage = new MemoryStorage();
+    const key = await WebCryptoLoginKey.create("held");
+    createSignIns("a", storage, () => 0).hold("u1", token(100), key);
+
+    const reloaded = createSignIns("a", storage, () => 99_000);
+    expect(reloaded.get("u1")).toEqual({ token: token(100) });
+    expect(reloaded.get("u2")).toBeUndefined();
+    expect(createSignIns("b", storage, () => 0).get("u1")).toBeUndefined();
+    expect(createSignIns("a", storage, () => 100_000).get("u1")).toBeUndefined();
+    expect(reloaded.get("u1")).toBeUndefined();
+
+    reloaded.hold("u1", token(100), key);
+    reloaded.drop("u1");
+    expect(createSignIns("a", storage, () => 0).get("u1")).toBeUndefined();
+  });
+
+  it("work without storage", async () => {
+    const blocked = { getItem: denied, setItem: denied, removeItem: denied };
+    const signIns = createSignIns("a", blocked, () => 0);
+    signIns.hold("u1", token(100), await WebCryptoLoginKey.create("blocked"));
+    expect(signIns.get("u1")?.proof).toBeDefined();
+    signIns.drop("u1");
+    expect(signIns.get("u1")).toBeUndefined();
+  });
+
+  function denied(): never {
+    throw new Error("SecurityError");
+  }
 });

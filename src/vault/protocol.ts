@@ -13,6 +13,9 @@ export const POPUP_RESULT = "cavos-vault:popup-result";
 /** The vault's refusal to open a wallet whose user has no live session. The app should ask them to sign in. */
 export const SIGN_IN_REQUIRED = "kit/vault: sign in to open this wallet";
 
+/** The error of a sign-in that ended because the user started another. */
+export const SIGN_IN_REPLACED = "kit/vault: another sign-in replaced this one";
+
 /** Whether a vault call failed because the user has to sign in (again). */
 export function isSignInRequired(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith(SIGN_IN_REQUIRED);
@@ -55,6 +58,15 @@ export interface ConnectResult {
   isNewAccount: boolean;
   /** A passkey the user added can restore this account on a new device. */
   passkey: boolean;
+}
+
+/** An account operation the vault runs for the signed-in user. */
+export interface AccountParams {
+  userId: string;
+  appSalt: string;
+  environment?: "development" | "production";
+  /** For a user the page signed in itself. The vault uses its own sign-in otherwise. */
+  authToken?: string | null;
 }
 
 export interface VaultMethods {
@@ -102,6 +114,10 @@ export interface VaultMethods {
    * with the wallet's spend key. Null when this browser holds no key.
    */
   consent(params: { userId: string; appSalt: string; challenge: string }): ConsentProof | null;
+  /** Once the user confirms in the vault, delete the account at Cavos and this browser's copy of it. */
+  deleteAccount(params: AccountParams): void;
+  /** Once the user confirms in the vault, turn enclave recovery on or off. */
+  setRecovery(params: AccountParams & { enabled: boolean }): void;
   /** Remove this browser's copy of the account: its keys and wraps. */
   erase(params: { userId: string; appSalt: string }): void;
   /** Create a passkey that can restore the connected account on another device. */

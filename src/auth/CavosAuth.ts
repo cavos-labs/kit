@@ -79,6 +79,7 @@ export class CavosAuth implements AuthProvider {
    * Never persisted to localStorage and never sent to the Cavos control plane
    * outside the attested encrypted channel. */
   private recoveryCredential: SocialRecoveryCredential | null = null;
+  private vaultSignIn = false;
   /**
    * The raw provider token from this session's login.
    *
@@ -148,6 +149,7 @@ export class CavosAuth implements AuthProvider {
   /** Clear the persisted identity on an explicit user logout. */
   clearStoredIdentity(): void {
     this.last = null;
+    this.vaultSignIn = false;
     this.recoveryCredential = null;
     this.setAuthToken(null);
     this.loginNonce = null;
@@ -379,6 +381,22 @@ export class CavosAuth implements AuthProvider {
     this.recoveryCredential = createSocialRecoveryCredential(idToken);
   }
 
+  /**
+   * Remember a user who signed in through the vault. Their token stays there,
+   * so any this page still holds from an earlier sign-in is dropped.
+   */
+  rememberVaultSignIn(profile: Identity): Identity {
+    this.setAuthToken(null);
+    this.recoveryCredential = null;
+    this.vaultSignIn = true;
+    return this.remember(profile);
+  }
+
+  /** Whether this session's sign-in can prove the user to the enclave, from here or from the vault. */
+  hasRecoveryProof(): boolean {
+    return this.vaultSignIn || this.hasSocialRecoveryCredential();
+  }
+
   // ── internals ──────────────────────────────────────────────────────────────
 
   /**
@@ -403,6 +421,7 @@ export class CavosAuth implements AuthProvider {
       throw new Error(`kit/auth: sign-in tokens from ${JSON.stringify(claims.iss ?? null)} are not accepted`);
     }
     assertLoginBinding(claims.nonce, this.takeLoginNonce());
+    this.vaultSignIn = false;
     this.setAuthToken(token);
     this.recoveryCredential = isSocialRecoveryIssuer(claims.iss) ? createSocialRecoveryCredential(token) : null;
     return this.remember({

@@ -24,6 +24,7 @@ import { dropLegacyCopies } from "../secret/legacy";
 import {
   VAULT_HELLO,
   VAULT_READY,
+  type AccountParams,
   type ConnectParams,
   type ConnectResult,
   type VaultEvent,
@@ -159,6 +160,16 @@ export class VaultClient {
   /** The user confirms in the vault, which signs the challenge with the wallet's key. Null when this browser holds no key. */
   consent(params: VaultParams<"consent">): Promise<VaultResult<"consent">> {
     return this.call("consent", params);
+  }
+
+  /** The user confirms in the vault. Deletes the account at Cavos and this browser's keys. */
+  deleteAccount(params: AccountParams): Promise<void> {
+    return this.call("deleteAccount", params);
+  }
+
+  /** The user confirms in the vault. */
+  setRecovery(params: VaultParams<"setRecovery">): Promise<void> {
+    return this.call("setRecovery", params);
   }
 
   /** Remove this browser's keys and wraps for the account. */

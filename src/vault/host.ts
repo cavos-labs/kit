@@ -1,8 +1,8 @@
 import { runEnclaveLogin } from "../auth/enclaveLogin";
 import { loginNonceOf } from "../auth/loginBinding";
-import type { WebCryptoLoginKey } from "../auth/loginKey";
 import { createLoginHost } from "../auth/LoginHost";
-import { consentAction, CONSENT_PREFIX, signConsent, type ConsentAction } from "../account/consent";
+import { AccountClient } from "../account/AccountClient";
+import { consentAction, CONSENT_PREFIX, signConsent, type ConsentAction, type ConsentProof } from "../account/consent";
 import type { ControlKey } from "../chains/stellar/WebCryptoControlKey";
 import { STARKNET_NETWORKS, type StarknetNetwork } from "../chains/starknet/constants";
 import { resolveNativeStarknet, type StarknetSpend } from "../chains/starknet/nativeConnect";
@@ -13,7 +13,6 @@ import { resolveNativeSolana } from "../chains/solana/nativeConnect";
 import { resolveNativeStellar } from "../chains/stellar/nativeConnect";
 import { DEFAULT_SOCIAL_RECOVERY_ATTESTATION } from "../recovery/attestationDefaults";
 import { SocialRecoveryClient, type AttestationPolicy } from "../recovery/SocialRecoveryClient";
-import { createSocialRecoveryCredential, type SocialRecoveryCredential } from "../recovery/SocialRecoveryCredential";
 import { HttpWalletRegistry } from "../registry/HttpWalletRegistry";
 import type { ResolveNativeInput } from "../secret/nativeAccount";
 import { zeroize, type MasterDEK } from "../secret/dek";
@@ -46,10 +45,12 @@ import { parseStellarAuthEntry, parseStellarTransaction } from "./parseStellar";
 import { STRICT_POLICY, type VaultPolicy } from "./limits";
 import { evaluate, totals, type Line, type ParsedTx } from "./policy";
 import { idbSessions, type SessionStore } from "./session";
+import { createSignIns, type SignIns } from "./signIns";
 import {
   SIGN_IN_REQUIRED,
   VAULT_HELLO,
   VAULT_READY,
+  type AccountParams,
   type ConnectParams,
   type ConnectResult,
   type VaultMethod,
@@ -76,6 +77,8 @@ export interface VaultHandlerDeps {
   consent(action: ConsentAction): Promise<boolean>;
   /** The frame's half of a sign-in in a Cavos window. */
   windowLogin?: FrameLogin;
+  /** The sign-ins that window completed. In memory by default. */
+  signIns?: SignIns;
   passkey(user: { userId: string; userName: string }): PasskeyPrfProvider;
   passkeyWraps?: (auth: { environment?: "development" | "production"; authToken?: string | null }) => PasskeyWrapStore;
   readDek?: (input: LocalDekInput) => Promise<MasterDEK>;
@@ -131,8 +134,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     ...(deps.loadKeys ? { loadKeys: deps.loadKeys } : {}),
   });
   const queues = new Map<string, Promise<unknown>>();
-  // What the vault's own window signed in with. In memory only, and never in a reply.
-  const signIns = new Map<string, { token: string; credential: SocialRecoveryCredential; key: WebCryptoLoginKey }>();
+  const signIns = deps.signIns ?? createSignIns(deps.appId);
 
   function connectedChain(userId: string, appSalt: string) {
     return CHAINS.find((c) => accounts.get(`${c}:${userId}:${appSalt}`)?.address);
@@ -142,7 +144,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     await gate.admit(params.userId, params.authToken ?? null);
     const handle = `${params.chain}:${params.userId}:${params.appSalt}`;
     const signIn = signIns.get(params.userId);
-    const credential = params.credential ?? signIn?.credential;
+    const credential = params.credential ?? signIn?.proof?.credential;
     const authToken = params.authToken ?? signIn?.token ?? null;
     const wraps = params.recovery === "passkey" ? passkeyWraps({ ...params, authToken }) : undefined;
     const input: NativeBase = {
@@ -165,7 +167,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
               environment: params.environment,
               attestation: deps.attestation ?? DEFAULT_SOCIAL_RECOVERY_ATTESTATION,
               // The credential only works with the key its own login used.
-              ...(signIn && credential === signIn.credential ? { loginKey: async () => signIn.key } : {}),
+              ...(signIn?.proof && !params.credential ? { loginKey: async () => signIn.proof!.key } : {}),
             }),
           }
         : {}),
@@ -294,6 +296,42 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     return start();
   }
 
+  async function consent({ userId, appSalt, challenge }: VaultParams<"consent">): Promise<ConsentProof | null> {
+    const action = consentAction(challenge);
+    const chain = connectedChain(userId, appSalt);
+    if (!chain) throw new Error("kit/vault: connect a wallet first");
+    if (!(await deps.consent(action))) throw new Error("kit/vault: the user cancelled");
+    const { address } = accounts.get(`${chain}:${userId}:${appSalt}`)!;
+    let dek: MasterDEK;
+    try {
+      dek = await readDek({ chain, userId, appSalt, address, keyScope: scope });
+    } catch {
+      return null;
+    }
+    return signConsent(dek, chain, appSalt, challenge);
+  }
+
+  /** Ask Cavos for a challenge for `action` and the user for their consent to it. */
+  async function consented({ userId, appSalt, environment, authToken }: AccountParams, action: ConsentAction) {
+    const token = authToken ?? signIns.get(userId)?.token;
+    if (!token) throw new Error(SIGN_IN_REQUIRED);
+    const client = new AccountClient({
+      baseUrl: deps.backendUrl,
+      appId: deps.appId,
+      ...(environment ? { environment } : {}),
+      authToken: () => token,
+    });
+    const challenge = await client.challenge(action);
+    if (consentAction(challenge) !== action) throw new Error("kit/vault: Cavos asked for consent to something else");
+    return { client, challenge, proof: await consent({ userId, appSalt, challenge }) };
+  }
+
+  async function erase({ userId, appSalt }: VaultParams<"erase">): Promise<void> {
+    if (!connectedChain(userId, appSalt)) throw new Error(SIGN_IN_REQUIRED);
+    for (const chain of CHAINS) accounts.delete(`${chain}:${userId}:${appSalt}`);
+    await eraseLocalAccount({ userId, appSalt, keyScope: scope });
+  }
+
   const methods: { [M in VaultMethod]: (params: VaultParams<M>) => Promise<unknown> } = {
     connect,
     async signSolanaTransaction({ handle, message }) {
@@ -376,7 +414,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
           ? result.token
           : await runEnclaveLogin(enclaveLogin, key, { provider: result.provider, grant: result.grant });
       const profile = await gate.signInWith(token, loginNonceOf(key.publicKeyRaw()), result.kind === "grant");
-      signIns.set(profile.userId, { token, credential: createSocialRecoveryCredential(token), key });
+      signIns.hold(profile.userId, token, key);
       return profile;
     },
     loginStart: () => login.start(),
@@ -390,28 +428,21 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
       // Only lets go of the unlocked keys. Deleting stored ones is not the app's
       // call: without a recovery factor it would destroy the wallet.
       for (const chain of CHAINS) accounts.delete(`${chain}:${userId}:${appSalt}`);
-      signIns.delete(userId);
+      signIns.drop(userId);
       await gate.signOut(userId);
     },
-    async consent({ userId, appSalt, challenge }) {
-      const action = consentAction(challenge);
-      const chain = connectedChain(userId, appSalt);
-      if (!chain) throw new Error("kit/vault: connect a wallet first");
-      if (!(await deps.consent(action))) throw new Error("kit/vault: the user cancelled");
-      const { address } = accounts.get(`${chain}:${userId}:${appSalt}`)!;
-      let dek: MasterDEK;
-      try {
-        dek = await readDek({ chain, userId, appSalt, address, keyScope: scope });
-      } catch {
-        return null;
-      }
-      return signConsent(dek, chain, appSalt, challenge);
+    consent,
+    async deleteAccount(params) {
+      const { client, challenge, proof } = await consented(params, "delete_account");
+      await client.deleteAccount(challenge, proof);
+      await erase(params);
     },
-    async erase({ userId, appSalt }) {
-      if (!connectedChain(userId, appSalt)) throw new Error(SIGN_IN_REQUIRED);
-      for (const chain of CHAINS) accounts.delete(`${chain}:${userId}:${appSalt}`);
-      await eraseLocalAccount({ userId, appSalt, keyScope: scope });
+    async setRecovery({ enabled, ...params }) {
+      const { client, challenge, proof } = await consented(params, enabled ? "enable_recovery" : "disable_recovery");
+      if (!proof) throw new Error("kit/vault: this device does not hold the wallet key");
+      await client.setRecovery(enabled, challenge, proof);
     },
+    erase,
     async enrollPasskey({ userId, appSalt, userName, environment, authToken }) {
       const chain = connectedChain(userId, appSalt);
       if (!chain) throw new Error("kit/vault: connect a wallet before adding a passkey");
@@ -522,6 +553,7 @@ export function startVaultHost(opts: VaultHostOptions): void {
     const handle = createVaultHandler({
       appId,
       windowLogin,
+      signIns: createSignIns(appId, tabStorage()),
       backendUrl: opts.backendUrl,
       attestation: opts.attestation,
       policy: app.policy,
@@ -539,6 +571,15 @@ export function startVaultHost(opts: VaultHostOptions): void {
   });
 
   window.parent.postMessage({ type: VAULT_READY }, "*");
+}
+
+/** Undefined where the browser blocks site data in frames: reading the property throws there. */
+function tabStorage(): Storage | undefined {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return undefined;
+  }
 }
 
 async function collectLogin(backendUrl: string, mailbox: string): Promise<string | null> {

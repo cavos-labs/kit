@@ -11,7 +11,7 @@ import { Fingerprint } from '@phosphor-icons/react';
 import { useCavos } from './CavosProvider';
 import { useDismissibleSheet } from './useDismissibleSheet';
 import { EMAIL_CODE_LENGTH, normalizeEmailCode } from '../auth/emailCode';
-import { screenForAuthError } from './authErrorScreen';
+import { screenForAuthError, signInErrorMessage } from './authErrorScreen';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -494,6 +494,7 @@ export function CavosAuthModal({
     login,
     sendOtp,
     verifyOtp,
+    loginOpensWindow,
     isAuthenticated,
     address,
     walletStatus,
@@ -619,6 +620,8 @@ export function CavosAuthModal({
   const [otpCode, setOtpCode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [windowOpen, setWindowOpen] = useState(false);
+  const loginAttemptRef = useRef(0);
   const [deployState, setDeployState] = useState<'loading' | 'done'>('loading');
   // Escape hatch: if the deploy/connect stalls (e.g. a slow Horizon read), flip
   // this after a grace period so the user gets a "taking longer" message + a way
@@ -901,12 +904,20 @@ export function CavosAuthModal({
   };
 
   const handleOAuth = async (provider: 'google' | 'apple' | 'github' | 'telegram') => {
-    setError(''); setBusy(true);
+    setError('');
+    // With a window, a user who closed it has to be able to pick again: closing
+    // it cannot be detected, so nothing here may stay locked waiting for it.
+    if (loginOpensWindow) setWindowOpen(true);
+    else setBusy(true);
+    const attempt = ++loginAttemptRef.current;
     try {
       await login(provider);
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'Authentication failed.';
-      setError(msg); setBusy(false);
+      const message = signInErrorMessage(e);
+      if (message) setError(message);
+      setBusy(false);
+    } finally {
+      if (attempt === loginAttemptRef.current) setWindowOpen(false);
     }
   };
 
@@ -1474,6 +1485,12 @@ export function CavosAuthModal({
           </div>
 
           {error && <div style={{ marginTop: '14px', background: errBg, border: `1px solid ${errBorder}`, borderRadius: '10px', padding: '9px 13px', fontSize: '13px', color: errColor }}>{error}</div>}
+
+          {windowOpen && !error && (
+            <p role="status" style={{ margin: '14px 0 0', fontSize: '13px', color: subTextColor, textAlign: 'center', lineHeight: 1.5 }}>
+              Finish signing in in the window that opened. If you closed it, choose an option again.
+            </p>
+          )}
 
           <p style={{ margin: '18px 0 0', fontSize: '11px', color: subTextColor, textAlign: 'center', lineHeight: 1.55 }}>
             By continuing you agree to the{' '}

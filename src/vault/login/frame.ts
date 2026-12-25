@@ -1,7 +1,7 @@
 import { loginNonceOf, pkceChallenge } from "../../auth/loginBinding";
 import { WebCryptoLoginKey } from "../../auth/loginKey";
 import { bytesToBase64Url } from "../../crypto/encoding";
-import type { VaultLoginProvider } from "../protocol";
+import { SIGN_IN_REPLACED, type VaultLoginProvider } from "../protocol";
 import { newMailbox, openLoginResult, type LoginResult } from "./mailbox";
 import { LOGIN_HELLO, LOGIN_OFFER, LOGIN_TTL_MS, type LoginHello, type LoginOffer } from "./offer";
 
@@ -48,7 +48,7 @@ export function createFrameLogin(deps: FrameLoginDeps): FrameLogin {
       try {
         while (now() < deadline) {
           await wait(COLLECT_EVERY_MS);
-          if (offer !== mine) throw new Error("kit/vault: another sign-in replaced this one");
+          if (offer !== mine) throw new Error(SIGN_IN_REPLACED);
           // A dropped connection must not end a sign-in the user is in the middle of.
           const sealed = await deps.collect(mine.mailbox).catch(() => null);
           if (sealed) return { key, result: await openLoginResult(key, mine.mailbox, sealed) };
