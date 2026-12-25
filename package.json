@@ -1,6 +1,6 @@
 {
   "name": "@cavos/kit",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "Embedded wallet SDK for Stellar, Solana, Starknet and EVM networks. Device-native self-custodial accounts for web. React Native is a work in progress.",
   "repository": {
     "type": "git",
