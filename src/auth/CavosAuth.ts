@@ -8,6 +8,7 @@ import {
   type SocialRecoveryCredential,
 } from "../recovery/SocialRecoveryCredential";
 import type { AttestationPolicy } from "../recovery/SocialRecoveryClient";
+import { isGitHubAuthorizeUrl, isTelegramAuthorizeUrl } from "./authorizeUrl";
 import { normalizeEmail } from "./emailCode";
 import { enclavePost, enclaveReleaseOf } from "./enclaveLogin";
 import { createLoginHost, type LoginHost, type LoginStart } from "./LoginHost";
@@ -214,7 +215,7 @@ export class CavosAuth implements AuthProvider {
       nonce,
     });
     const { url } = await this.get(`/api/oauth/v2/telegram?${params}`);
-    if (!isTelegramAuthorizeUrl(url, codeChallenge, `${appId}.${nonce}`)) {
+    if (!isTelegramAuthorizeUrl(url, codeChallenge, (sent) => sent === `${appId}.${nonce}`)) {
       throw new Error("kit/auth: the Telegram sign-in URL is not the one this login asked for");
     }
     return url;
@@ -518,43 +519,6 @@ export class CavosAuth implements AuthProvider {
     });
     if (!r.ok) throw new Error(`kit/auth: ${path} -> ${r.status} ${await r.text()}`);
     return r.json();
-  }
-}
-
-/** Whether `url` is GitHub's authorize page, asked for with exactly this PKCE challenge. */
-function isGitHubAuthorizeUrl(url: unknown, challenge: string): boolean {
-  if (typeof url !== "string") return false;
-  try {
-    const parsed = new URL(url);
-    return (
-      parsed.protocol === "https:" &&
-      parsed.host === "github.com" &&
-      parsed.pathname === "/login/oauth/authorize" &&
-      parsed.searchParams.get("code_challenge") === challenge &&
-      parsed.searchParams.get("code_challenge_method") === "S256"
-    );
-  } catch {
-    return false;
-  }
-}
-
-/** Whether `url` is Telegram's authorize page, asked for with exactly this challenge, nonce and scope. */
-function isTelegramAuthorizeUrl(url: unknown, challenge: string, expectedNonce: string): boolean {
-  if (typeof url !== "string") return false;
-  try {
-    const parsed = new URL(url);
-    return (
-      parsed.protocol === "https:" &&
-      parsed.host === "oauth.telegram.org" &&
-      parsed.pathname === "/auth" &&
-      parsed.searchParams.get("response_type") === "code" &&
-      parsed.searchParams.get("code_challenge") === challenge &&
-      parsed.searchParams.get("code_challenge_method") === "S256" &&
-      parsed.searchParams.get("nonce") === expectedNonce &&
-      parsed.searchParams.get("scope") === "openid profile"
-    );
-  } catch {
-    return false;
   }
 }
 

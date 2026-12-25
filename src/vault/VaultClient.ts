@@ -18,7 +18,7 @@ import type { PrivacyOperations } from "../chains/starknet/privacy/session";
 import type { ControlKey } from "../chains/stellar/WebCryptoControlKey";
 import type { SocialRecoveryCredential } from "../recovery/SocialRecoveryCredential";
 import type { Ed25519SpendSigner } from "../signer/Ed25519SpendSigner";
-import { bytesToBigInt } from "../crypto/encoding";
+import { bytesToBase64Url, bytesToBigInt, secureRandomBytes } from "../crypto/encoding";
 import type { NativeChain } from "../secret/derive";
 import { dropLegacyCopies } from "../secret/legacy";
 import {
@@ -27,8 +27,10 @@ import {
   type ConnectParams,
   type ConnectResult,
   type VaultEvent,
+  type VaultLoginProvider,
   type VaultMethod,
   type VaultParams,
+  type VaultProfile,
   type VaultReply,
   type VaultResult,
 } from "./protocol";
@@ -131,6 +133,11 @@ export class VaultClient {
       passkey: result.passkey === true,
       privacy: result.publicKey ? this.starknetPrivacy(result.handle, paymasterApiKey ?? "") : null,
     };
+  }
+
+  /** Wait for the Cavos window opened for `request`. See `signInWithVault`, which opens it. */
+  signIn(provider: VaultLoginProvider, request: string): Promise<VaultProfile> {
+    return this.call("signIn", { provider, request });
   }
 
   loginStart(): Promise<LoginStart> {
@@ -271,6 +278,33 @@ export function vaultLoginHost(opts: VaultClientOptions): LoginHost {
     verify: (request) => VaultClient.attach(opts).loginVerify(request),
     end: () => VaultClient.attach(opts).loginEnd(),
   };
+}
+
+/** The browser refused to open the sign-in window. Offer the user a button that calls `signInWithVault` again. */
+export class SignInWindowBlockedError extends Error {
+  constructor() {
+    super("kit/vault: the browser blocked the sign-in window");
+    this.name = "SignInWindowBlockedError";
+  }
+}
+
+/**
+ * Sign a user in through a Cavos window. The provider answers the vault, so
+ * this page never holds a token that could open the wallet.
+ *
+ * Call it directly in a click handler, before any `await`, or the browser will
+ * block the window. A closed window is not reported: some providers make it
+ * look closed while the user is still signing in. Calling again starts over.
+ */
+export function signInWithVault(opts: VaultClientOptions, provider: VaultLoginProvider): Promise<VaultProfile> {
+  const request = bytesToBase64Url(secureRandomBytes(16));
+  const opened = window.open(
+    `${new URL(opts.url ?? DEFAULT_VAULT_URL).origin}/vault/login?request=${request}`,
+    "_blank",
+    "popup,width=460,height=680",
+  );
+  if (!opened) return Promise.reject(new SignInWindowBlockedError());
+  return VaultClient.attach(opts).signIn(provider, request);
 }
 
 /** Connect through the vault, then retire any copy of the same keys this page stored before it. */

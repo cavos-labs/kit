@@ -19,6 +19,17 @@ export function isSignInRequired(error: unknown): boolean {
 }
 
 export type VaultChain = "solana" | "stellar" | "starknet";
+/** The providers a sign-in window can take a user to. */
+export type VaultLoginProvider = "google" | "apple" | "github" | "telegram";
+
+/** Who signed in. All the page learns: the provider's token stays in the vault. */
+export interface VaultProfile {
+  userId: string;
+  email?: string;
+  name?: string;
+  provider: string;
+}
+
 export type RecoveryMode = "enclave" | "passkey" | "none";
 
 export interface ConnectParams {
@@ -75,6 +86,11 @@ export interface VaultMethods {
     paymasterApiKey: string;
   }): PrivacySubmission;
   forget(params: { userId: string; appSalt: string }): void;
+  /**
+   * Sign a user in through the Cavos window the page opened for `request`.
+   * Resolves once they finish at the provider.
+   */
+  signIn(params: { provider: VaultLoginProvider; request: string }): VaultProfile;
   /** Make this login's key and PKCE verifier in the vault; only the nonce and the challenge come back. */
   loginStart(params: null): LoginStart;
   /** Run the enclave login for the started login inside the vault; returns the enclave's id_token. */

@@ -1,3 +1,6 @@
+import { runEnclaveLogin } from "../auth/enclaveLogin";
+import { loginNonceOf } from "../auth/loginBinding";
+import type { WebCryptoLoginKey } from "../auth/loginKey";
 import { createLoginHost } from "../auth/LoginHost";
 import { consentAction, CONSENT_PREFIX, signConsent, type ConsentAction } from "../account/consent";
 import type { ControlKey } from "../chains/stellar/WebCryptoControlKey";
@@ -10,6 +13,7 @@ import { resolveNativeSolana } from "../chains/solana/nativeConnect";
 import { resolveNativeStellar } from "../chains/stellar/nativeConnect";
 import { DEFAULT_SOCIAL_RECOVERY_ATTESTATION } from "../recovery/attestationDefaults";
 import { SocialRecoveryClient, type AttestationPolicy } from "../recovery/SocialRecoveryClient";
+import { createSocialRecoveryCredential, type SocialRecoveryCredential } from "../recovery/SocialRecoveryCredential";
 import { HttpWalletRegistry } from "../registry/HttpWalletRegistry";
 import type { ResolveNativeInput } from "../secret/nativeAccount";
 import { zeroize, type MasterDEK } from "../secret/dek";
@@ -34,6 +38,7 @@ import {
 } from "./parseStarknet";
 import { createGatekeeper, parseIdentitySettings, NO_IDENTITY, type IdentitySettings } from "./identity";
 import type { JwksLoader } from "./idToken";
+import { createFrameLogin, type FrameLogin } from "./login/frame";
 import { idbLedger, type SpendLedger } from "./ledger";
 import { VaultModal } from "./modal";
 import { parseSolanaMessage } from "./parseSolana";
@@ -69,6 +74,8 @@ export interface VaultHandlerDeps {
   ledger: SpendLedger;
   confirm(lines: Line[], context: { network: string }): Promise<boolean>;
   consent(action: ConsentAction): Promise<boolean>;
+  /** The frame's half of a sign-in in a Cavos window. */
+  windowLogin?: FrameLogin;
   passkey(user: { userId: string; userName: string }): PasskeyPrfProvider;
   passkeyWraps?: (auth: { environment?: "development" | "production"; authToken?: string | null }) => PasskeyWrapStore;
   readDek?: (input: LocalDekInput) => Promise<MasterDEK>;
@@ -114,7 +121,8 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
   // Every key, wrap and counter is filed under the app that embedded the vault,
   // so a second app on the same site cannot reach them with its own policy.
   const scope = deps.appId;
-  const login = createLoginHost({ appId: deps.appId, backendUrl: deps.backendUrl, attestation: deps.attestation });
+  const enclaveLogin = { appId: deps.appId, backendUrl: deps.backendUrl, attestation: deps.attestation };
+  const login = createLoginHost(enclaveLogin);
   const gate = createGatekeeper({
     appId: deps.appId,
     backendUrl: deps.backendUrl,
@@ -123,6 +131,8 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     ...(deps.loadKeys ? { loadKeys: deps.loadKeys } : {}),
   });
   const queues = new Map<string, Promise<unknown>>();
+  // What the vault's own window signed in with. In memory only, and never in a reply.
+  const signIns = new Map<string, { token: string; credential: SocialRecoveryCredential; key: WebCryptoLoginKey }>();
 
   function connectedChain(userId: string, appSalt: string) {
     return CHAINS.find((c) => accounts.get(`${c}:${userId}:${appSalt}`)?.address);
@@ -131,7 +141,10 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
   async function connect(params: ConnectParams): Promise<ConnectResult> {
     await gate.admit(params.userId, params.authToken ?? null);
     const handle = `${params.chain}:${params.userId}:${params.appSalt}`;
-    const wraps = params.recovery === "passkey" ? passkeyWraps(params) : undefined;
+    const signIn = signIns.get(params.userId);
+    const credential = params.credential ?? signIn?.credential;
+    const authToken = params.authToken ?? signIn?.token ?? null;
+    const wraps = params.recovery === "passkey" ? passkeyWraps({ ...params, authToken }) : undefined;
     const input: NativeBase = {
       identity: { userId: params.userId, ...(params.userName ? { email: params.userName } : {}) },
       appSalt: params.appSalt,
@@ -141,9 +154,9 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
         appId: deps.appId,
         network: params.network,
         ...(params.environment ? { environment: params.environment } : {}),
-        authToken: () => params.authToken ?? null,
+        authToken: () => authToken,
       }),
-      ...(params.credential ? { credential: params.credential } : {}),
+      ...(credential ? { credential } : {}),
       ...(params.recovery === "enclave"
         ? {
             socialRecovery: new SocialRecoveryClient({
@@ -151,6 +164,8 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
               appId: deps.appId,
               environment: params.environment,
               attestation: deps.attestation ?? DEFAULT_SOCIAL_RECOVERY_ATTESTATION,
+              // The credential only works with the key its own login used.
+              ...(signIn && credential === signIn.credential ? { loginKey: async () => signIn.key } : {}),
             }),
           }
         : {}),
@@ -352,6 +367,18 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     async privacyWithdraw(params) {
       return privacyOperation(params, "withdraw", (session, amount) => session.withdraw(params.token, params.recipient, amount));
     },
+    async signIn({ provider, request }) {
+      if (!deps.windowLogin) throw new Error("kit/vault: this vault cannot open a sign-in window");
+      const { key, result } = await deps.windowLogin.run(provider, request);
+      if (result.kind === "refused") throw new Error("kit/vault: the sign-in was cancelled");
+      const token =
+        result.kind === "token"
+          ? result.token
+          : await runEnclaveLogin(enclaveLogin, key, { provider: result.provider, grant: result.grant });
+      const profile = await gate.signInWith(token, loginNonceOf(key.publicKeyRaw()), result.kind === "grant");
+      signIns.set(profile.userId, { token, credential: createSocialRecoveryCredential(token), key });
+      return profile;
+    },
     loginStart: () => login.start(),
     async loginVerify(request) {
       const token = await login.verify(request);
@@ -363,6 +390,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
       // Only lets go of the unlocked keys. Deleting stored ones is not the app's
       // call: without a recovery factor it would destroy the wallet.
       for (const chain of CHAINS) accounts.delete(`${chain}:${userId}:${appSalt}`);
+      signIns.delete(userId);
       await gate.signOut(userId);
     },
     async consent({ userId, appSalt, challenge }) {
@@ -393,7 +421,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
       try {
         await addPasskey({
           passkey: deps.passkey(user),
-          wraps: passkeyWraps({ environment, authToken }),
+          wraps: passkeyWraps({ environment, authToken: authToken ?? signIns.get(userId)?.token ?? null }),
           owner: { appId: scope, userId },
           dek,
           user,
@@ -485,8 +513,15 @@ export function startVaultHost(opts: VaultHostOptions): void {
     const modal = new VaultModal(event.origin, confirmUrl, (visible) =>
       port.postMessage({ event: visible ? "show" : "hide" }),
     );
+    const windowLogin = createFrameLogin({
+      appId,
+      origin: location.origin,
+      collect: (mailbox) => collectLogin(opts.backendUrl, mailbox),
+    });
+    window.addEventListener("message", (message) => windowLogin.onMessage(message));
     const handle = createVaultHandler({
       appId,
+      windowLogin,
       backendUrl: opts.backendUrl,
       attestation: opts.attestation,
       policy: app.policy,
@@ -504,6 +539,17 @@ export function startVaultHost(opts: VaultHostOptions): void {
   });
 
   window.parent.postMessage({ type: VAULT_READY }, "*");
+}
+
+async function collectLogin(backendUrl: string, mailbox: string): Promise<string | null> {
+  const response = await fetch(`${backendUrl}/api/vault/mailbox/collect`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mailbox }),
+  });
+  if (!response.ok) throw new Error(`kit/vault: could not read the sign-in result (${response.status})`);
+  const { sealed } = (await response.json()) as { sealed?: unknown };
+  return typeof sealed === "string" ? sealed : null;
 }
 
 interface AppSettings {

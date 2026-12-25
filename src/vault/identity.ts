@@ -1,7 +1,9 @@
 import { assertLoginBinding, loginNonceOf } from "../auth/loginBinding";
 import { WebCryptoLoginKey } from "../auth/loginKey";
-import { unverifiedIssuer, verifyIdToken, type JwksLoader, type TokenIssuer } from "./idToken";
-import { SIGN_IN_REQUIRED } from "./protocol";
+import { base64UrlToBytes, bytesToUtf8 } from "../crypto/encoding";
+import { socialRecoveryProvider } from "../recovery/SocialRecoveryCredential";
+import { unverifiedIssuer, verifyIdToken, type JwksLoader, type TokenClaims, type TokenIssuer } from "./idToken";
+import { SIGN_IN_REQUIRED, type VaultProfile } from "./protocol";
 import type { SessionStore } from "./session";
 
 /** How an app's users prove who they are, set in the Cavos dashboard and read by the vault from Cavos. */
@@ -39,6 +41,12 @@ export interface Gatekeeper {
   admit(userId: string, token: string | null): Promise<void>;
   /** Record a sign-in the vault itself completed with the enclave. */
   signedIn(enclaveToken: string): Promise<void>;
+  /**
+   * Record a sign-in the vault's own window completed. `nonce` is the login's:
+   * the token must answer it. `fromEnclave` says the attested enclave returned
+   * the token, which is then already verified.
+   */
+  signInWith(token: string, nonce: string, fromEnclave: boolean): Promise<VaultProfile>;
   /** End the user's session and the login that opened it. */
   signOut(userId: string): Promise<void>;
 }
@@ -104,8 +112,25 @@ export function createGatekeeper(deps: GatekeeperDeps): Gatekeeper {
       await proving(openSession(userId, token, issuer));
     },
     async signedIn(enclaveToken) {
-      const sub = subjectOf(enclaveToken);
-      await deps.sessions.open(sessionKey(sub));
+      await deps.sessions.open(sessionKey(claimsOf(enclaveToken).sub));
+    },
+    async signInWith(token, nonce, fromEnclave) {
+      let claims: TokenClaims;
+      if (fromEnclave) {
+        claims = claimsOf(token);
+      } else {
+        const issuer = hostedIssuer(token);
+        if (!issuer) throw new Error("kit/vault: this app does not accept sign-ins from that provider");
+        claims = await verify(token, issuer);
+      }
+      assertLoginBinding(claims.nonce, nonce);
+      await deps.sessions.open(sessionKey(claims.sub));
+      return {
+        userId: claims.sub,
+        provider: socialRecoveryProvider(token),
+        ...(typeof claims.email === "string" ? { email: claims.email } : {}),
+        ...(typeof claims.name === "string" ? { name: claims.name } : {}),
+      };
     },
     async signOut(userId) {
       await deps.sessions.end(sessionKey(userId));
@@ -129,12 +154,11 @@ function isHostedIssuer(issuer: string): boolean {
   return HOSTED_ISSUERS.some((hosted) => hosted.issuers.includes(issuer)) || issuer.startsWith("https://enclave.cavos.xyz");
 }
 
-/** The `sub` of a token the vault received from the attested enclave, which already verified it. */
-function subjectOf(token: string): string {
-  const payload = token.split(".")[1];
-  const sub: unknown = payload ? JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/"))).sub : undefined;
-  if (typeof sub !== "string" || !sub) throw new Error("kit/vault: the enclave token names no user");
-  return sub;
+/** The claims of a token the vault received from the attested enclave, which already verified it. */
+function claimsOf(token: string): TokenClaims {
+  const claims = JSON.parse(bytesToUtf8(base64UrlToBytes(token.split(".")[1] ?? ""))) as Partial<TokenClaims>;
+  if (typeof claims.sub !== "string" || !claims.sub) throw new Error("kit/vault: the enclave token names no user");
+  return { ...claims, sub: claims.sub };
 }
 
 function strings(value: unknown): string[] {
