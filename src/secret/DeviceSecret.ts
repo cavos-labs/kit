@@ -34,6 +34,7 @@ export interface AddressIndex {
 }
 
 export interface EnclaveDekPort {
+  /** Null only for a user with no sealed wallet; throws `recovery_revoked` for one who turned recovery off. */
   lookupDek(params: {
     credential: SocialRecoveryCredential;
   }): Promise<{ address: string } | null>;
@@ -156,7 +157,11 @@ export async function ensureEnclave(input: EnclaveEnsureInput): Promise<ReadySec
   }
 
   if (!dek) {
-    const found = await recovery.lookupDek({ credential });
+    // A user who turned recovery off has a key elsewhere: a second one here
+    // would register an address their other device cannot open.
+    const found = await recovery.lookupDek({ credential }).catch((error: unknown) => {
+      throw isRecoveryRevoked(error) ? new Error(RECOVERY_OFF) : error;
+    });
     if (found) return recoverAt(found.address, true);
     dek = (await recovery.mintDek?.({ credential })) ?? generateMasterDEK();
     wrap = factor.wrap(dek);
@@ -190,17 +195,23 @@ export async function ensureEnclave(input: EnclaveEnsureInput): Promise<ReadySec
 
   async function sealLocalDek(current: MasterDEK): Promise<ReadySecret> {
     const local = nativeAddress(current, primary, appSalt);
-    const sealed = await recovery.enrollDek({
-      address: local,
-      credential,
-      dek: current,
-    });
-    if (sealed.kind === "already-enrolled" && sealed.address !== local) {
+    const sealed = await seal(local, current);
+    if (sealed?.kind === "already-enrolled" && sealed.address !== local) {
       zeroize(current);
       return recoverAt(sealed.address, true);
     }
     await claimAll(registry, userId, chains, current, appSalt);
     return finish(wrap ?? factor.wrap(current), current);
+  }
+
+  /** For a wallet that already opens here: a failure leaves it for the next login to seal. */
+  async function seal(address: string, current: MasterDEK) {
+    try {
+      return await recovery.enrollDek({ address, credential, dek: current });
+    } catch (error) {
+      console.warn(`[cavos] could not seal this wallet for recovery: ${error instanceof Error ? error.message : error}`);
+      return null;
+    }
   }
 
   async function recoverAt(target: string, sealThisChain: boolean): Promise<ReadySecret> {
@@ -216,7 +227,7 @@ export async function ensureEnclave(input: EnclaveEnsureInput): Promise<ReadySec
       // The record just opened is this chain's when the addresses match, and
       // a second session for that wallet would be refused as a replay.
       const local = nativeAddress(dek, primary, appSalt);
-      if (local !== target) await recovery.enrollDek({ address: local, credential, dek });
+      if (local !== target) await seal(local, dek);
     }
     return finish(wrap, dek);
   }

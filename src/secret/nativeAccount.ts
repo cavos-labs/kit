@@ -13,7 +13,7 @@ import type { DeviceFactor, EnclaveDekPort, WrapStore } from "./DeviceSecret";
 import { deviceFactorFromUnwrapKey } from "./factor";
 import { withAccountLock } from "./accountLock";
 import { idbWrapStore } from "./idbWrapStore";
-import { toPasskeyDekPort } from "./PasskeyDekPort";
+import { PASSKEY_DOES_NOT_OPEN, toPasskeyDekPort } from "./PasskeyDekPort";
 import { zeroize, type Ed25519Seed } from "./dek";
 import type { Ed25519SpendSigner } from "../signer/Ed25519SpendSigner";
 
@@ -35,7 +35,7 @@ export interface ResolveNativeInput<S extends { address(): string } = Ed25519Spe
   importSpend?: (seed: Ed25519Seed, keyId: string) => Promise<S>;
   /** With `claim`, it may register an address this device holds and nobody has registered. */
   loadPersisted?: (keyId: string, claim: boolean) => Promise<S | null>;
-  /** The account an older version opened here instead of the registered one. Used when nothing can open that one. */
+  /** The account an older version opened here instead of the registered one. */
   loadUnregistered?: () => Promise<S | null>;
   /**
    * Prefixes every stored key. The vault passes the app id, so one app can
@@ -119,17 +119,23 @@ export async function resolveNative<S extends { address(): string } = Ed25519Spe
   const held = await load(false);
   if (held) return { ...loadedAccount(held), isNewAccount: false };
 
-  let existing = false;
-  try {
-    existing = Boolean(await input.registry.lookup(input.identity.userId));
-  } catch {
-    existing = false;
-  }
+  const existing = Boolean(await input.registry.lookup(input.identity.userId).catch(() => null));
 
   return locked(async () => {
     // Another connect may have set this account up while this one waited.
     const arrived = await load(true);
     if (arrived) return { ...loadedAccount(arrived), isNewAccount: !existing };
+    if (existing && input.loadUnregistered) {
+      const older = await input.loadUnregistered();
+      // The enclave can open the registered account on any device, so that one
+      // wins. Without it, the older one is where the user's funds are.
+      if (older && !input.socialRecovery && !input.recovery) {
+        return { address: older.address(), spend: older, isNewAccount: false };
+      }
+      if (older) {
+        console.warn(`[cavos] this browser also holds the key of the ${input.chain} account ${older.address()}, which an earlier version opened.`);
+      }
+    }
     const native = await setUp();
     // Without a key here, the account already existed elsewhere.
     return { ...native, isNewAccount: !existing && native.spend !== null };
@@ -142,11 +148,13 @@ export async function resolveNative<S extends { address(): string } = Ed25519Spe
       ready = await ensure(deviceFactor);
     } catch (error) {
       const registered = await input.registry.lookup(input.identity.userId);
-      if (!(error instanceof Error) || error.message !== NO_WRAP_SOURCE) throw error;
-      if (registered) {
-        const older = (await input.loadUnregistered?.()) ?? null;
-        return { address: older?.address() ?? registered.address, spend: older };
+      const message = error instanceof Error ? error.message : "";
+      if (registered && message === PASSKEY_DOES_NOT_OPEN) {
+        console.warn(`[cavos] ${message}`);
+        return { address: registered.address, spend: null };
       }
+      if (message !== NO_WRAP_SOURCE) throw error;
+      if (registered) return { address: registered.address, spend: null };
       throw new Error(`kit/${input.chain}: confirm with your passkey to open this wallet here. Sign in again to retry.`);
     }
     const address = ready.addresses[input.chain];

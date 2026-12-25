@@ -514,7 +514,8 @@ export function CavosProvider({
   useEffect(() => {
     const configured = config.chains ?? (config.chain ? [config.chain] : ['starknet']);
     if (!configured.includes(selectedChain)) setSelectedChain(configured[0]!);
-  }, [config.chains, config.chain, selectedChain]);
+    else if (session && !session.chains.includes(selectedChain)) setSelectedChain(session.defaultChain);
+  }, [config.chains, config.chain, selectedChain, session]);
 
   // Derive the active wallet from the session and selected chain
   const wallet = useMemo<CavosWallet | null>(() => {
@@ -867,13 +868,10 @@ export function CavosProvider({
     if (!session) {
       throw new Error('kit/react: cannot setChain before connecting');
     }
-    if (!session.chains.includes(chain)) {
-      throw new Error(`kit/react: chain "${chain}" is not configured in this session. Configured chains: [${session.chains.join(', ')}]`);
-    }
+    const w = session.wallet(chain);
     setSelectedChain(chain);
 
     // Update wallet status for the new chain
-    const w = session.wallet(chain);
     let hasPasskey = false;
     if (w.status === 'needs-device-approval' || w.status === 'undeployed') {
       try { hasPasskey = await w.hasPasskey(); } catch { hasPasskey = false; }
@@ -931,7 +929,7 @@ export function CavosProvider({
   useEffect(() => {
     if (!session) return;
     const resync = () => {
-      const w = session.wallet(selectedChain);
+      const w = session.chains.includes(selectedChain) ? session.wallet(selectedChain) : session;
       setWalletStatus((status) => ({
         ...status,
         isReady: w.status === 'ready',

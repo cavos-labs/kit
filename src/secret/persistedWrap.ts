@@ -4,7 +4,9 @@ import { deriveSeed, nativeAddress, parseAppSalt, type NativeChain } from "./der
 import { deviceFactorFromUnwrapKey } from "./factor";
 import { idbWrapStore } from "./idbWrapStore";
 import { chainSlot, findDek, holdsAnyWrap, sharedOriginSlot, sharedSlot } from "./localWraps";
+import type { WrapStore } from "./DeviceSecret";
 import type { ResolveNativeInput } from "./nativeAccount";
+import type { WrappedDEK } from "./wrap";
 
 /**
  * Re-derive a chain's key from the DEK this device holds, for chains whose
@@ -32,10 +34,12 @@ export async function loadFromWraps<S extends { address(): string }>(
   } catch {
     // Signing must keep working with Cavos unreachable. The chain's own slot
     // was checked when it was written. Starknet wallets from older versions
-    // only have the shared one; EVM has no older versions.
+    // only have the shared one, which this version never writes for them; EVM
+    // has no older versions.
     const held = await find(() => true);
     if (!held) return null;
-    if (held.slot === ownSlot || (held.slot === sharedSlot(userId) && chain !== "evm")) return spendFrom(held.dek);
+    const fromOlder = held.slot === sharedSlot(userId) && chain !== "evm" && !(await writtenByThisVersion(wraps.store, userId, held.wrap));
+    if (held.slot === ownSlot || fromOlder) return spendFrom(held.dek);
     zeroize(held.dek);
     return null;
   }
@@ -72,10 +76,14 @@ export async function loadFromSharedWrap<S extends { address(): string }>(
   const wraps = await openWraps(chain, input, fromSeed);
   const wrap = await wraps?.store.get(sharedSlot(userId));
   if (!wraps || !wrap) return null;
-  const ours = await wraps.store.get(sharedOriginSlot(userId));
-  if (ours && Buffer.from(ours).equals(Buffer.from(wrap))) return null;
+  if (await writtenByThisVersion(wraps.store, userId, wrap)) return null;
   const dek = await wraps.unwrap(wrap).catch(() => null);
   return dek ? wraps.spendFrom(dek) : null;
+}
+
+async function writtenByThisVersion(store: WrapStore, userId: string, shared: WrappedDEK): Promise<boolean> {
+  const ours = await store.get(sharedOriginSlot(userId));
+  return ours !== null && Buffer.from(ours).equals(Buffer.from(shared));
 }
 
 /** What this device holds of the user, or null when it cannot open any of it. */

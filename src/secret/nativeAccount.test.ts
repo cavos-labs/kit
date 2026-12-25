@@ -214,6 +214,28 @@ describe("users who already have two secrets", () => {
     expect((await device.connect(user, "starknet")).address).toBe(registered.starknet);
   });
 
+  it("keeps opening it after a passkey seals its secret, and does not fail on another device", async () => {
+    const { user, secrets, registered } = await twoSecrets();
+    const prf = new Uint8Array(32).fill(7);
+    const wraps = [{ credentialId: new Uint8Array([1]), wrap: wrapDek(secrets.solana, prf, { appId: "app", userId: user.id }) }];
+    let prompts = 0;
+    const passkey = {
+      recovery: undefined,
+      credential: undefined,
+      appId: "app",
+      passkeyWraps: { list: async () => wraps, save: async () => undefined },
+      passkey: {
+        enroll: async () => ({ credentialId: new Uint8Array([1]) }),
+        getSecret: async () => (prompts++, prf.slice()),
+      },
+    } as Partial<ResolveNativeInput>;
+    const device = new Device();
+    device.store.rows.set(user.id, device.factor.wrap(secrets.solana));
+    expect((await device.connect(user, "starknet", passkey)).address).toBe(nativeAddress(secrets.solana, "starknet", salt));
+    expect(prompts).toBe(0);
+    expect(await new Device().connect(user, "starknet", passkey)).toEqual({ address: registered.starknet, spend: null, isNewAccount: false });
+  });
+
   it("keeps the Starknet account older versions opened when nothing can open the registered one", async () => {
     const { user, secrets, registered } = await twoSecrets();
     const device = new Device();
@@ -240,6 +262,11 @@ describe("a device that never opened the user's Starknet account", () => {
     const alone = { recovery: undefined, credential: undefined };
     await device.connect(user, "evm", alone);
     expect(await device.connect(user, "starknet", alone)).toEqual({ address: registered, spend: null, isNewAccount: false });
+
+    user.registries.starknet.lookup = async () => {
+      throw new Error("no login token");
+    };
+    await expect(device.connect(user, "starknet", alone)).rejects.toThrow("no login token");
   });
 });
 

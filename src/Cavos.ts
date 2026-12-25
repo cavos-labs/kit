@@ -68,13 +68,13 @@ export type CavosWallet = CavosStarknet | CavosSolana | CavosStellar | CavosEvm;
  * Type-narrow on `wallet.chain` before calling chain-specific `execute()`.
  */
 export interface CavosSession {
-  /** The configured chains for this session. */
+  /** The chains that opened. Another chain that could not is left out, and `wallet(chain)` throws its reason. */
   readonly chains: Chain[];
   /** The default chain for this session. */
   readonly defaultChain: Chain;
   /**
    * Get the wallet for a specific configured chain. Throws if the chain is not
-   * in the session's configured `chains`.
+   * configured, or if it could not be opened.
    */
   wallet(chain: Chain): CavosWallet;
   /**
@@ -265,22 +265,30 @@ async function connect(opts: ConnectOptions): Promise<CavosWallet & CavosSession
   const identity = opts.identity ?? (opts.auth ? await opts.auth.authenticate() : undefined);
   if (!identity) throw new Error("kit: connect requires `identity` or `auth`");
 
-  const wallets = await Promise.all(
-    configuredChains.map((chain) => connectSingleChain(chain, { ...opts, identity })),
+  // A chain that cannot open must not keep the user out of the others.
+  const walletMap = new Map<Chain, CavosWallet>();
+  const failures = new Map<Chain, unknown>();
+  await Promise.all(
+    configuredChains.map((chain) =>
+      connectSingleChain(chain, { ...opts, identity }).then(
+        (wallet) => walletMap.set(chain, wallet),
+        (error: unknown) => failures.set(chain, error),
+      ),
+    ),
   );
 
-  const walletMap = new Map<Chain, CavosWallet>();
-  for (let i = 0; i < configuredChains.length; i++) {
-    walletMap.set(configuredChains[i], wallets[i]);
+  const defaultWallet = walletMap.get(defaultChain);
+  if (!defaultWallet) throw failures.get(defaultChain);
+  for (const [chain, error] of failures) {
+    console.warn(`[cavos] could not open ${chain}: ${error instanceof Error ? error.message : error}`);
   }
 
-  const defaultWallet = walletMap.get(defaultChain)!;
-
   const session: CavosSession = {
-    chains: configuredChains,
+    chains: configuredChains.filter((chain) => walletMap.has(chain)),
     defaultChain,
     wallet(chain: Chain): CavosWallet {
       const w = walletMap.get(chain);
+      if (failures.has(chain)) throw failures.get(chain);
       if (!w) {
         throw new Error(`kit: chain "${chain}" is not configured in this session. Configured chains: [${configuredChains.join(", ")}]`);
       }

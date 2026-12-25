@@ -129,7 +129,8 @@ export class SocialRecoveryClient {
       throw new Error("kit/social-recovery: Cavos could not check this account. Try again in a moment.");
     }
     if (!response.ok) return null;
-    const row = (await response.json()) as { enrolled?: unknown; wallet_address?: unknown } | null;
+    const row = (await response.json()) as { enrolled?: unknown; wallet_address?: unknown; recovery?: unknown } | null;
+    if (row?.recovery === "off") throw new Error("kit/social-recovery: recovery_revoked");
     if (!row?.enrolled || typeof row.wallet_address !== "string" || !row.wallet_address) {
       return null;
     }
