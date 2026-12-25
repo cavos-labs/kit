@@ -67,7 +67,14 @@ describe("evaluate", () => {
     limits: [{ chain: "solana", asset: "SOL", perTx: "0.1", perDay: "0.5" }],
   };
   const sol = (lamports: bigint) => ({ asset: "SOL", amount: lamports, decimals: 9 });
-  const parsed = (spends: ParsedTx["spends"], flagged = false): ParsedTx => ({ spends, lines: [], flagged });
+  const parsed = (spends: ParsedTx["spends"], flagged = false): ParsedTx => ({ chain: "solana", spends, lines: [], flagged });
+
+  it("never applies one chain's limit to another", () => {
+    const eth: VaultPolicy = { overLimit: "ask", limits: [{ chain: "starknet", asset: "ETH", perTx: "1", perDay: "1" }] };
+    const spend = { spends: [{ asset: "ETH", amount: 1n, decimals: 18 }], lines: [], flagged: false };
+    expect(evaluate({ chain: "starknet", ...spend }, none, eth)).toBe("sign");
+    expect(evaluate({ chain: "solana", ...spend }, none, eth)).toBe("confirm");
+  });
 
   it("signs a spend inside the per-transaction and daily limits", () => {
     expect(evaluate(parsed([sol(50_000_000n)]), none, policy)).toBe("sign");

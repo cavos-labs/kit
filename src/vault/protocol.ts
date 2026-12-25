@@ -4,6 +4,7 @@ import type { ConsentProof } from "../account/consent";
 import type { SocialRecoveryCredential } from "../recovery/SocialRecoveryCredential";
 import type { LoginVerifyRequest } from "../auth/enclaveLogin";
 import type { LoginStart } from "../auth/LoginHost";
+import type { NativeChain } from "../secret/derive";
 
 export const VAULT_READY = "cavos-vault:ready";
 export const VAULT_HELLO = "cavos-vault:hello";
@@ -21,7 +22,7 @@ export function isSignInRequired(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith(SIGN_IN_REQUIRED);
 }
 
-export type VaultChain = "solana" | "stellar" | "starknet";
+export type VaultChain = NativeChain;
 /** The providers a sign-in window can take a user to. */
 export type VaultLoginProvider = "google" | "apple" | "github" | "telegram";
 

@@ -19,7 +19,7 @@ export function parseStellarTransaction(
   networkPassphrase: string,
   account: string,
 ): ParsedTx {
-  const parsed = emptyParsed();
+  const parsed = emptyParsed("stellar");
   let tx = TransactionBuilder.fromXDR(envelope, networkPassphrase);
   if (tx instanceof FeeBumpTransaction) {
     if (extractBaseAddress(tx.feeSource) === account) flag(parsed, "Pay the network fee for another transaction");
@@ -48,7 +48,7 @@ export function parseStellarTransaction(
 }
 
 export function parseStellarAuthEntry(preimageXdr: Uint8Array): ParsedTx {
-  const parsed = emptyParsed();
+  const parsed = emptyParsed("stellar");
   const preimage = xdr.HashIdPreimage.fromXDR(Buffer.from(preimageXdr));
   if (preimage.switch() !== xdr.EnvelopeType.envelopeTypeSorobanAuthorization()) {
     flag(parsed, "Unknown authorization");

@@ -31,7 +31,7 @@ export function selectorOf(entrypoint: string): string {
  * change who controls it, so they, like everything else, are never within a limit.
  */
 export function parseStarknetCalls(calls: StarknetCall[], account: string): ParsedTx {
-  const tx = emptyParsed();
+  const tx = emptyParsed("starknet");
   const self = BigInt(account);
   for (const call of calls) {
     const to = BigInt(call.to);
@@ -67,7 +67,7 @@ export interface StarknetPrivacyOperation {
  * token is never inside a limit.
  */
 export function parseStarknetPrivacy(op: StarknetPrivacyOperation): ParsedTx {
-  const tx = emptyParsed();
+  const tx = emptyParsed("starknet");
   const token = knownStarknetToken(op.token);
   const to = hex(op.to);
   if (token) {
@@ -92,7 +92,7 @@ export function parseStarknetTypedData(typedData: TypedData, account: string): P
   const message = typedData.message as Record<string, unknown>;
   const calls = (message.Calls ?? message.calls) as Record<string, unknown>[] | undefined;
   if (typedData.primaryType !== "OutsideExecution" || !Array.isArray(calls)) {
-    const tx = emptyParsed();
+    const tx = emptyParsed("starknet");
     flag(tx, "Sign a typed message");
     return tx;
   }

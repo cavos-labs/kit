@@ -11,6 +11,7 @@ import type { StarknetNetwork } from "./chains/starknet/constants";
 import type { Keypair as StellarKeypair } from "@stellar/stellar-sdk";
 import type { AuthProvider, Identity } from "./auth/AuthProvider";
 import type { WalletRegistry } from "./registry/WalletRegistry";
+import { unknownChain, type NativeChain } from "./secret/derive";
 import { deviceFactorFromUnwrapKey } from "./secret/factor";
 import type { WrapStore } from "./secret/DeviceSecret";
 import type { SocialRecoveryClient } from "./recovery/SocialRecoveryClient";
@@ -19,7 +20,7 @@ import type { PasskeyPrfProvider } from "./signer/PasskeyProvider";
 import { VaultClient } from "./vault/VaultClient";
 
 /** The chains the unified `Cavos.connect` can target. */
-export type Chain = "starknet" | "solana" | "stellar";
+export type Chain = NativeChain;
 
 /**
  * Environment selector. `Cavos.connect` resolves it to the chain's concrete
@@ -281,62 +282,76 @@ async function connect(opts: ConnectOptions): Promise<CavosWallet & CavosSession
   return Object.assign(defaultWallet, session);
 }
 
-async function connectSingleChain(
-  chain: Chain,
-  opts: ConnectOptions & { identity: Identity },
-): Promise<CavosWallet> {
-  if (chain === "solana") {
-    const keyId = `${opts.identity.userId}:${opts.appSalt}`;
-    const vault = vaultFor(opts);
-    const unwrapKey = vault
-      ? undefined
-      : opts.stellarDeviceKey ?? (opts.createStellarDeviceKey ? await opts.createStellarDeviceKey(keyId) : undefined);
-    return CavosSolana.connect({
-      network: SOLANA_ENV[opts.network],
-      identity: opts.identity,
-      appSalt: opts.appSalt,
-      ...(opts.auth ? { auth: opts.auth } : {}),
-      ...(opts.appId ? { appId: opts.appId } : {}),
-      ...(opts.environment ? { environment: opts.environment } : {}),
-      ...(opts.backendUrl ? { backendUrl: opts.backendUrl } : {}),
-      ...(opts.registry ? { registry: opts.registry } : {}),
-      ...(rpcFor('solana', opts) ? { rpcUrl: rpcFor('solana', opts)! } : {}),
-      ...(opts.relayer ? { relayer: opts.relayer } : {}),
-      toll: new TollClient(opts.tollUrl ? { baseUrl: opts.tollUrl } : {}),
-      ...(opts.socialRecovery ? { socialRecovery: opts.socialRecovery } : {}),
-      ...(opts.socialRecoveryCredential ? { credential: opts.socialRecoveryCredential } : {}),
-      ...(opts.passkeyPrf ? { passkey: opts.passkeyPrf } : {}),
-      ...(unwrapKey ? { factor: deviceFactorFromUnwrapKey(unwrapKey) } : {}),
-      ...(opts.wrapStore ? { wrapStore: opts.wrapStore } : {}),
-      ...(vault ? { vault } : {}),
-    });
+type SingleChainOptions = ConnectOptions & { identity: Identity };
+
+async function connectSingleChain(chain: Chain, opts: SingleChainOptions): Promise<CavosWallet> {
+  switch (chain) {
+    case "solana":
+      return connectSolana(opts);
+    case "stellar":
+      return connectStellar(opts);
+    case "starknet":
+      return connectStarknet(opts);
+    default:
+      return unknownChain(chain);
   }
-  if (chain === "stellar") {
-    const keyId = `${opts.identity.userId}:${opts.appSalt}`;
-    const vault = vaultFor(opts);
-    const deviceKey = vault
-      ? undefined
-      : opts.stellarDeviceKey
-        ?? (opts.createStellarDeviceKey
-          ? await opts.createStellarDeviceKey(keyId)
-          : await loadDefaultWebDeviceKey(keyId));
-    return CavosStellar.connect({
-      network: STELLAR_ENV[opts.network],
-      identity: opts.identity,
-      appSalt: opts.appSalt,
-      deviceKey,
-      ...(opts.auth ? { auth: opts.auth } : {}),
-      ...(opts.appId ? { appId: opts.appId } : {}),
-      ...(opts.environment ? { environment: opts.environment } : {}),
-      ...(opts.backendUrl ? { backendUrl: opts.backendUrl } : {}),
-      ...(opts.stellarRelayer ? { relayer: opts.stellarRelayer } : {}),
-      ...(opts.stellarSourceKeypair ? { sourceKeypair: opts.stellarSourceKeypair } : {}),
-      ...(opts.socialRecovery ? { socialRecovery: opts.socialRecovery } : {}),
-      ...(opts.socialRecoveryCredential ? { credential: opts.socialRecoveryCredential } : {}),
-      ...(opts.passkeyPrf ? { passkey: opts.passkeyPrf } : {}),
-      ...(vault ? { vault } : {}),
-    });
-  }
+}
+
+async function connectSolana(opts: SingleChainOptions): Promise<CavosWallet> {
+  const keyId = `${opts.identity.userId}:${opts.appSalt}`;
+  const vault = vaultFor(opts);
+  const unwrapKey = vault
+    ? undefined
+    : opts.stellarDeviceKey ?? (opts.createStellarDeviceKey ? await opts.createStellarDeviceKey(keyId) : undefined);
+  return CavosSolana.connect({
+    network: SOLANA_ENV[opts.network],
+    identity: opts.identity,
+    appSalt: opts.appSalt,
+    ...(opts.auth ? { auth: opts.auth } : {}),
+    ...(opts.appId ? { appId: opts.appId } : {}),
+    ...(opts.environment ? { environment: opts.environment } : {}),
+    ...(opts.backendUrl ? { backendUrl: opts.backendUrl } : {}),
+    ...(opts.registry ? { registry: opts.registry } : {}),
+    ...(rpcFor('solana', opts) ? { rpcUrl: rpcFor('solana', opts)! } : {}),
+    ...(opts.relayer ? { relayer: opts.relayer } : {}),
+    toll: new TollClient(opts.tollUrl ? { baseUrl: opts.tollUrl } : {}),
+    ...(opts.socialRecovery ? { socialRecovery: opts.socialRecovery } : {}),
+    ...(opts.socialRecoveryCredential ? { credential: opts.socialRecoveryCredential } : {}),
+    ...(opts.passkeyPrf ? { passkey: opts.passkeyPrf } : {}),
+    ...(unwrapKey ? { factor: deviceFactorFromUnwrapKey(unwrapKey) } : {}),
+    ...(opts.wrapStore ? { wrapStore: opts.wrapStore } : {}),
+    ...(vault ? { vault } : {}),
+  });
+}
+
+async function connectStellar(opts: SingleChainOptions): Promise<CavosWallet> {
+  const keyId = `${opts.identity.userId}:${opts.appSalt}`;
+  const vault = vaultFor(opts);
+  const deviceKey = vault
+    ? undefined
+    : opts.stellarDeviceKey
+      ?? (opts.createStellarDeviceKey
+        ? await opts.createStellarDeviceKey(keyId)
+        : await loadDefaultWebDeviceKey(keyId));
+  return CavosStellar.connect({
+    network: STELLAR_ENV[opts.network],
+    identity: opts.identity,
+    appSalt: opts.appSalt,
+    deviceKey,
+    ...(opts.auth ? { auth: opts.auth } : {}),
+    ...(opts.appId ? { appId: opts.appId } : {}),
+    ...(opts.environment ? { environment: opts.environment } : {}),
+    ...(opts.backendUrl ? { backendUrl: opts.backendUrl } : {}),
+    ...(opts.stellarRelayer ? { relayer: opts.stellarRelayer } : {}),
+    ...(opts.stellarSourceKeypair ? { sourceKeypair: opts.stellarSourceKeypair } : {}),
+    ...(opts.socialRecovery ? { socialRecovery: opts.socialRecovery } : {}),
+    ...(opts.socialRecoveryCredential ? { credential: opts.socialRecoveryCredential } : {}),
+    ...(opts.passkeyPrf ? { passkey: opts.passkeyPrf } : {}),
+    ...(vault ? { vault } : {}),
+  });
+}
+
+async function connectStarknet(opts: SingleChainOptions): Promise<CavosWallet> {
   if (!opts.paymasterApiKey) {
     throw new Error("kit: `paymasterApiKey` is required for Starknet connections");
   }

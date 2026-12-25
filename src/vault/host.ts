@@ -16,6 +16,7 @@ import { SocialRecoveryClient, type AttestationPolicy } from "../recovery/Social
 import { HttpWalletRegistry } from "../registry/HttpWalletRegistry";
 import type { ResolveNativeInput } from "../secret/nativeAccount";
 import { zeroize, type MasterDEK } from "../secret/dek";
+import { NATIVE_CHAINS, unknownChain } from "../secret/derive";
 import { eraseLocalAccount } from "../secret/erase";
 import { readLocalDek, type LocalDekInput } from "../secret/localDek";
 import { addPasskey } from "../secret/PasskeyDekPort";
@@ -57,8 +58,6 @@ import {
   type VaultParams,
   type VaultRequest,
 } from "./protocol";
-
-const CHAINS = ["solana", "stellar", "starknet"] as const;
 
 type NativeBase = Omit<ResolveNativeInput, "chain" | "importSpend" | "loadPersisted">;
 
@@ -137,7 +136,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
   const signIns = deps.signIns ?? createSignIns(deps.appId);
 
   function connectedChain(userId: string, appSalt: string) {
-    return CHAINS.find((c) => accounts.get(`${c}:${userId}:${appSalt}`)?.address);
+    return NATIVE_CHAINS.find((c) => accounts.get(`${c}:${userId}:${appSalt}`)?.address);
   }
 
   async function connect(params: ConnectParams): Promise<ConnectResult> {
@@ -188,37 +187,28 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
         return false;
       }
     };
-    if (params.chain === "solana") {
-      const native = await resolveSolana(input);
-      accounts.set(handle, { userId: params.userId, address: native.address, network: params.network, solana: native.spend ?? undefined });
-      return {
-        handle,
-        address: native.address,
-        publicKey: native.spend?.publicKeyRaw() ?? null,
-        isNewAccount: native.isNewAccount,
-        passkey: await hasPasskey(),
-      };
-    }
-    if (params.chain === "starknet") {
-      const native = await resolveStarknet(input);
-      accounts.set(handle, { userId: params.userId, address: native.address, network: params.network, starknet: native.spend ?? undefined });
-      return {
-        handle,
-        address: native.address,
-        publicKey: native.spend ? bigIntTo32Bytes(BigInt(native.spend.publicKey())) : null,
-        isNewAccount: native.isNewAccount,
-        passkey: await hasPasskey(),
-      };
-    }
-    const native = await resolveStellar(input);
-    accounts.set(handle, { userId: params.userId, address: native.address, network: params.network, stellar: native.control });
-    return {
-      handle,
-      address: native.address,
-      publicKey: native.control?.publicKeyRaw() ?? null,
-      isNewAccount: native.isNewAccount,
-      passkey: await hasPasskey(),
+    const { userId, network } = params;
+    const opened = async (account: Account, publicKey: Uint8Array | null, isNewAccount: boolean): Promise<ConnectResult> => {
+      accounts.set(handle, account);
+      return { handle, address: account.address, publicKey, isNewAccount, passkey: await hasPasskey() };
     };
+    switch (params.chain) {
+      case "solana": {
+        const { address, spend, isNewAccount } = await resolveSolana(input);
+        return opened({ userId, address, network, solana: spend ?? undefined }, spend?.publicKeyRaw() ?? null, isNewAccount);
+      }
+      case "starknet": {
+        const { address, spend, isNewAccount } = await resolveStarknet(input);
+        const publicKey = spend ? bigIntTo32Bytes(BigInt(spend.publicKey())) : null;
+        return opened({ userId, address, network, starknet: spend ?? undefined }, publicKey, isNewAccount);
+      }
+      case "stellar": {
+        const { address, control, isNewAccount } = await resolveStellar(input);
+        return opened({ userId, address, network, stellar: control }, control?.publicKeyRaw() ?? null, isNewAccount);
+      }
+      default:
+        return unknownChain(params.chain);
+    }
   }
 
   function account(handle: string): Account {
@@ -328,7 +318,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
 
   async function erase({ userId, appSalt }: VaultParams<"erase">): Promise<void> {
     if (!connectedChain(userId, appSalt)) throw new Error(SIGN_IN_REQUIRED);
-    for (const chain of CHAINS) accounts.delete(`${chain}:${userId}:${appSalt}`);
+    for (const chain of NATIVE_CHAINS) accounts.delete(`${chain}:${userId}:${appSalt}`);
     await eraseLocalAccount({ userId, appSalt, keyScope: scope });
   }
 
@@ -427,7 +417,7 @@ export function createVaultHandler(deps: VaultHandlerDeps): (request: VaultReque
     async forget({ userId, appSalt }) {
       // Only lets go of the unlocked keys. Deleting stored ones is not the app's
       // call: without a recovery factor it would destroy the wallet.
-      for (const chain of CHAINS) accounts.delete(`${chain}:${userId}:${appSalt}`);
+      for (const chain of NATIVE_CHAINS) accounts.delete(`${chain}:${userId}:${appSalt}`);
       signIns.drop(userId);
       await gate.signOut(userId);
     },

@@ -1,3 +1,5 @@
+import type { NativeChain } from "../secret/derive";
+
 /** What happens to a transaction the limits do not cover. */
 export type OverLimit = "ask" | "block" | "sign";
 
@@ -7,7 +9,7 @@ export type OverLimit = "ask" | "block" | "sign";
  * Starknet one of "ETH", "STRK", "USDC".
  */
 export interface VaultLimit {
-  chain: "solana" | "stellar" | "starknet";
+  chain: NativeChain;
   asset: string;
   perTx: string;
   perDay: string;

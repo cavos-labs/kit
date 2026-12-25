@@ -1,3 +1,4 @@
+import type { NativeChain } from "../secret/derive";
 import type { VaultLimit, VaultPolicy } from "./limits";
 
 export interface Spend {
@@ -13,6 +14,8 @@ export type Line =
   | { kind: "action"; text: string; target?: string };
 
 export interface ParsedTx {
+  /** Limits of any other chain do not apply. */
+  chain: NativeChain;
   spends: Spend[];
   lines: Line[];
   /** Signer changes, unknown programs: never inside a limit, so the app's over-limit rule decides. */
@@ -21,8 +24,8 @@ export interface ParsedTx {
 
 export type Decision = "sign" | "confirm" | "block";
 
-export function emptyParsed(): ParsedTx {
-  return { spends: [], lines: [], flagged: false };
+export function emptyParsed(chain: NativeChain): ParsedTx {
+  return { chain, spends: [], lines: [], flagged: false };
 }
 
 export function flag(tx: ParsedTx, text: string, target?: string): void {
@@ -45,7 +48,7 @@ export function evaluate(tx: ParsedTx, spentToday: ReadonlyMap<string, bigint>, 
 
 function withinLimits(tx: ParsedTx, spentToday: ReadonlyMap<string, bigint>, limits: VaultLimit[]): boolean {
   for (const [asset, { amount, decimals }] of totals(tx.spends)) {
-    const limit = limits.find((entry) => entry.asset === asset);
+    const limit = limits.find((entry) => entry.chain === tx.chain && entry.asset === asset);
     if (!limit) return false;
     if (amount > parseUnits(limit.perTx, decimals)) return false;
     if ((spentToday.get(asset) ?? 0n) + amount > parseUnits(limit.perDay, decimals)) return false;

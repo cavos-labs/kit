@@ -29,7 +29,7 @@ const TOKEN_ACCOUNT_RENT = 2_039_280n;
  * program not listed here, is outside every limit.
  */
 export function parseSolanaMessage(bytes: Uint8Array, account: string): ParsedTx {
-  const tx = emptyParsed();
+  const tx = emptyParsed("solana");
   let message: VersionedMessage;
   try {
     message = VersionedMessage.deserialize(bytes);

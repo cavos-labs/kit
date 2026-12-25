@@ -3,7 +3,7 @@ import { WebCryptoDeviceUnwrapKey } from "../chains/stellar/WebCryptoDeviceUnwra
 import { zeroize } from "./dek";
 import { PublicKey } from "@solana/web3.js";
 import { StrKey } from "@stellar/stellar-sdk";
-import { nativeAddress, parseAppSalt, type NativeChain } from "./derive";
+import { nativeAddress, parseAppSalt, unknownChain, type NativeChain } from "./derive";
 import { deviceFactorFromUnwrapKey } from "./factor";
 import { idbWrapStore } from "./idbWrapStore";
 import { chainSlot, holdsAnyWrap, openSlot, sharedSlot } from "./localWraps";
@@ -45,6 +45,16 @@ export async function dropLegacyCopies(
   if (!(await holdsAnyWrap(store, userId))) await WebCryptoDeviceUnwrapKey.remove(unwrapKeyId);
 }
 
-function addressOf(chain: NativeChain, publicKey: Uint8Array): string {
-  return chain === "solana" ? new PublicKey(publicKey).toBase58() : StrKey.encodeEd25519PublicKey(Buffer.from(publicKey));
+/** The address a stored Ed25519 control key opens; null on a chain that never stored one. */
+function addressOf(chain: NativeChain, publicKey: Uint8Array): string | null {
+  switch (chain) {
+    case "solana":
+      return new PublicKey(publicKey).toBase58();
+    case "stellar":
+      return StrKey.encodeEd25519PublicKey(Buffer.from(publicKey));
+    case "starknet":
+      return null;
+    default:
+      return unknownChain(chain);
+  }
 }
