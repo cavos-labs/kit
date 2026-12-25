@@ -2,7 +2,7 @@ export { startVaultHost, createVaultHandler } from "./host";
 export type { VaultHostOptions, VaultHandlerDeps } from "./host";
 export { startVaultConfirm } from "./confirm";
 export type { VaultConfirmOptions } from "./confirm";
-export { VaultClient, DEFAULT_VAULT_URL } from "./VaultClient";
+export { VaultClient, DEFAULT_VAULT_URL, signInWithVault, SignInWindowBlockedError } from "./VaultClient";
 export type { VaultClientOptions } from "./VaultClient";
 export { STRICT_POLICY } from "./limits";
 export type { OverLimit, VaultLimit, VaultPolicy } from "./limits";

@@ -13,7 +13,7 @@ import type { TypedData } from "starknet";
 import { utf8ToBytes } from "./crypto/encoding";
 
 /** Curve a signature was produced with. Determines how a verifier checks it. */
-export type SignatureCurve = "secp256r1" | "ed25519" | "stark";
+export type SignatureCurve = "secp256r1" | "ed25519" | "stark" | "secp256k1";
 
 /**
  * Result of `wallet.signMessage(message)`. The signature is over the SNIP-12
@@ -22,11 +22,12 @@ export type SignatureCurve = "secp256r1" | "ed25519" | "stark";
  *  - Starknet: the stark public key (hex) the account was deployed with.
  *  - Solana: the system-account address (ed25519).
  *  - Stellar: the `G…` control address (ed25519).
+ *  - EVM: the account address. The signature is EIP-191 `personal_sign`: r, s, v.
  *
  * Check `curve` to know which verification path to use.
  */
 export interface MessageSignature {
-  /** Chain-native signature bytes (64 bytes: stark r‖s, or ed25519). */
+  /** Chain-native signature bytes (64 bytes: stark r‖s, or ed25519; 65 on EVM: r‖s‖v). */
   signature: Uint8Array;
   /** Verifier input: the key/address that owns this wallet's signing authority. */
   publicKey: string;
@@ -48,7 +49,8 @@ export interface MessageSignature {
 export type SignedTransaction =
   | StarknetSignedTransaction
   | StellarSignedTransaction
-  | SolanaSignedTransaction;
+  | SolanaSignedTransaction
+  | EvmSignedTransaction;
 
 /** Starknet invoke, signed by the account key (2-felt stark signature), not broadcast. */
 export interface StarknetSignedTransaction {
@@ -87,6 +89,15 @@ export interface SolanaSignedTransaction {
   signature: Uint8Array;
   /** 32-byte Ed25519 public key. */
   publicKey: Uint8Array;
+}
+
+/** An EIP-1559 transaction, signed and ready to broadcast to the network it names. */
+export interface EvmSignedTransaction {
+  chain: "evm";
+  chainId: number;
+  raw: string;
+  /** The transaction's hash, known before it is sent. */
+  hash: string;
 }
 
 /** Prefix scheme for off-chain messages, mirroring EIP-191 / Solana's convention. */

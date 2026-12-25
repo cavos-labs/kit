@@ -27,20 +27,25 @@ const VERSIONS_TO_TRY = 10;
 const SCRIPTS = {
   "/vault/host.js": "package/dist/vault-browser/vault-host.global.js",
   "/vault/confirm.js": "package/dist/vault-browser/vault-confirm.global.js",
+  "/vault/login.js": "package/dist/vault-browser/vault-login.global.js",
 };
 
-// The two pages are static files in cavos-web (`public/vault/`), not part of
+// The pages are static files in cavos-web (`public/vault/`), not part of
 // this package. Each loads exactly one script from its own origin. Update these
 // when those files change.
 const PAGES = {
   "/vault": "a252421df93f6f072afc8381e676b6b6ba626f04ad4de019f56065f24c831bf7",
   "/vault/confirm": "e9116dcdeb58c64fcb20f1f7e043ab8fe5964ae34a5e3d2e4ae84760082ca0f9",
+  "/vault/login": "71ed344369e7ed97264123c0095b1d19cd9841b2003c129006ed2be193bc310a",
+  "/vault/login/callback": "71ed344369e7ed97264123c0095b1d19cd9841b2003c129006ed2be193bc310a",
 };
 
 // Without these a page could run a script the hashes above never see.
 const REQUIRED_CSP = {
   "/vault": ["default-src 'none'", "script-src 'self'"],
   "/vault/confirm": ["default-src 'none'", "script-src 'self'", "frame-ancestors 'none'"],
+  "/vault/login": ["default-src 'none'", "script-src 'self'", "frame-ancestors 'none'"],
+  "/vault/login/callback": ["default-src 'none'", "script-src 'self'", "frame-ancestors 'none'"],
 };
 
 function argument(name, fallback) {

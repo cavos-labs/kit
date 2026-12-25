@@ -127,6 +127,15 @@ describe("vault client and host", () => {
     close();
   });
 
+  it("refuses a chain it does not know instead of opening another one", async () => {
+    const { client, scopes, close } = setup();
+    const chain = "bitcoin" as "solana";
+    const call = (client as unknown as { call(method: string, p: unknown): Promise<unknown> }).call.bind(client);
+    await expect(call("connect", { ...params, chain })).rejects.toThrow('unknown chain "bitcoin"');
+    expect(scopes).toHaveLength(0);
+    close();
+  });
+
   it("serialises concurrent signatures so the daily limit holds", async () => {
     const { client, asked, close } = setup(async () => false);
     const { spend } = await client.connectSolana(params);
@@ -207,11 +216,20 @@ describe("vault client and host", () => {
     close();
   });
 
-  it("erases only an account that is open", async () => {
-    const { client, close } = setup();
+  it("erases an account only after the user confirmed deleting it, and once", async () => {
+    const { client, consent, close } = setup();
     await expect(client.erase("u1", "salt")).rejects.toThrow(SIGN_IN_REQUIRED);
     await client.connectSolana(params);
+    await expect(client.erase("u1", "salt")).rejects.toThrow("not confirmed");
+    const challenge = challengeFor("delete_account");
+    consent.answer = false;
+    await expect(client.consent({ userId: "u1", appSalt: "salt", challenge })).rejects.toThrow("cancelled");
+    await expect(client.erase("u1", "salt")).rejects.toThrow("not confirmed");
+    consent.answer = true;
+    await client.consent({ userId: "u1", appSalt: "salt", challenge });
     await expect(client.erase("u1", "salt")).resolves.toBeUndefined();
+    await client.connectSolana(params);
+    await expect(client.erase("u1", "salt")).rejects.toThrow("not confirmed");
     close();
   });
 

@@ -49,13 +49,17 @@ export const LOGIN_NOT_STARTED =
  * OpenID Connect requires it ("Clients MUST verify that the nonce Claim Value
  * is equal to the value of the nonce parameter sent in the Authentication
  * Request"). Without it, a callback carrying someone else's one-time code
- * signs the user into that person's account.
+ * signs the user into that person's account. With `appUuid`, the login must
+ * also have been started for that app.
  */
-export function assertLoginBinding(tokenNonce: unknown, expectedNonce: string | null): asserts expectedNonce is string {
+export function assertLoginBinding(tokenNonce: unknown, expectedNonce: string | null, appUuid?: string): asserts expectedNonce is string {
   if (!expectedNonce) {
     throw new Error(LOGIN_NOT_STARTED);
   }
-  if (typeof tokenNonce !== "string" || !tokenNonce.endsWith(`.${expectedNonce}`)) {
+  const answers =
+    typeof tokenNonce === "string" &&
+    (appUuid ? tokenNonce === `${appUuid}.${expectedNonce}` : tokenNonce.endsWith(`.${expectedNonce}`));
+  if (!answers) {
     throw new Error("kit/auth: the sign-in response does not match this sign-in. Sign in again.");
   }
 }

@@ -8,6 +8,7 @@ import {
   type SocialRecoveryCredential,
 } from "../recovery/SocialRecoveryCredential";
 import type { AttestationPolicy } from "../recovery/SocialRecoveryClient";
+import { isGitHubAuthorizeUrl, isTelegramAuthorizeUrl } from "./authorizeUrl";
 import { normalizeEmail } from "./emailCode";
 import { enclavePost, enclaveReleaseOf } from "./enclaveLogin";
 import { createLoginHost, type LoginHost, type LoginStart } from "./LoginHost";
@@ -78,6 +79,7 @@ export class CavosAuth implements AuthProvider {
    * Never persisted to localStorage and never sent to the Cavos control plane
    * outside the attested encrypted channel. */
   private recoveryCredential: SocialRecoveryCredential | null = null;
+  private vaultSignIn = false;
   /**
    * The raw provider token from this session's login.
    *
@@ -147,6 +149,7 @@ export class CavosAuth implements AuthProvider {
   /** Clear the persisted identity on an explicit user logout. */
   clearStoredIdentity(): void {
     this.last = null;
+    this.vaultSignIn = false;
     this.recoveryCredential = null;
     this.setAuthToken(null);
     this.loginNonce = null;
@@ -214,7 +217,7 @@ export class CavosAuth implements AuthProvider {
       nonce,
     });
     const { url } = await this.get(`/api/oauth/v2/telegram?${params}`);
-    if (!isTelegramAuthorizeUrl(url, codeChallenge, `${appId}.${nonce}`)) {
+    if (!isTelegramAuthorizeUrl(url, codeChallenge, (sent) => sent === `${appId}.${nonce}`)) {
       throw new Error("kit/auth: the Telegram sign-in URL is not the one this login asked for");
     }
     return url;
@@ -378,6 +381,22 @@ export class CavosAuth implements AuthProvider {
     this.recoveryCredential = createSocialRecoveryCredential(idToken);
   }
 
+  /**
+   * Remember a user who signed in through the vault. Their token stays there,
+   * so any this page still holds from an earlier sign-in is dropped.
+   */
+  rememberVaultSignIn(profile: Identity): Identity {
+    this.setAuthToken(null);
+    this.recoveryCredential = null;
+    this.vaultSignIn = true;
+    return this.remember(profile);
+  }
+
+  /** Whether this session's sign-in can prove the user to the enclave, from here or from the vault. */
+  hasRecoveryProof(): boolean {
+    return this.vaultSignIn || this.hasSocialRecoveryCredential();
+  }
+
   // ── internals ──────────────────────────────────────────────────────────────
 
   /**
@@ -402,6 +421,7 @@ export class CavosAuth implements AuthProvider {
       throw new Error(`kit/auth: sign-in tokens from ${JSON.stringify(claims.iss ?? null)} are not accepted`);
     }
     assertLoginBinding(claims.nonce, this.takeLoginNonce());
+    this.vaultSignIn = false;
     this.setAuthToken(token);
     this.recoveryCredential = isSocialRecoveryIssuer(claims.iss) ? createSocialRecoveryCredential(token) : null;
     return this.remember({
@@ -518,43 +538,6 @@ export class CavosAuth implements AuthProvider {
     });
     if (!r.ok) throw new Error(`kit/auth: ${path} -> ${r.status} ${await r.text()}`);
     return r.json();
-  }
-}
-
-/** Whether `url` is GitHub's authorize page, asked for with exactly this PKCE challenge. */
-function isGitHubAuthorizeUrl(url: unknown, challenge: string): boolean {
-  if (typeof url !== "string") return false;
-  try {
-    const parsed = new URL(url);
-    return (
-      parsed.protocol === "https:" &&
-      parsed.host === "github.com" &&
-      parsed.pathname === "/login/oauth/authorize" &&
-      parsed.searchParams.get("code_challenge") === challenge &&
-      parsed.searchParams.get("code_challenge_method") === "S256"
-    );
-  } catch {
-    return false;
-  }
-}
-
-/** Whether `url` is Telegram's authorize page, asked for with exactly this challenge, nonce and scope. */
-function isTelegramAuthorizeUrl(url: unknown, challenge: string, expectedNonce: string): boolean {
-  if (typeof url !== "string") return false;
-  try {
-    const parsed = new URL(url);
-    return (
-      parsed.protocol === "https:" &&
-      parsed.host === "oauth.telegram.org" &&
-      parsed.pathname === "/auth" &&
-      parsed.searchParams.get("response_type") === "code" &&
-      parsed.searchParams.get("code_challenge") === challenge &&
-      parsed.searchParams.get("code_challenge_method") === "S256" &&
-      parsed.searchParams.get("nonce") === expectedNonce &&
-      parsed.searchParams.get("scope") === "openid profile"
-    );
-  } catch {
-    return false;
   }
 }
 

@@ -1,23 +1,23 @@
 # @cavos/kit
 
 `@cavos/kit` is an **embedded Stellar wallet SDK**, **embedded Solana wallet**,
-and **embedded Starknet wallet** for web (React Native is a work in progress). Device-native
+**embedded Starknet wallet**, and **embedded EVM wallet** for web (React Native is a work in progress). Device-native
 self-custodial accounts: every chain spends with a native key derived from a
-MasterDEK (a stark key on **Starknet**, Ed25519 on **Solana and Stellar**), with
+MasterDEK (a stark key on **Starknet**, Ed25519 on **Solana and Stellar**, secp256k1 on **EVM networks**), with
 no passkey popups and no Face ID / Touch ID prompts on signing. OAuth / email
 authenticates the user; the registry names the wallet; the device key signs. On the web those keys live in the **Cavos vault**, an
 iframe on a Cavos origin, so the integrator's page never holds one.
 
 Website: [cavos.xyz/embedded-wallet](https://cavos.xyz/embedded-wallet) · Docs: [docs.cavos.xyz](https://docs.cavos.xyz) · Pricing: [cavos.xyz/pricing](https://cavos.xyz/pricing)
 
-**Chains:** **Starknet, Solana, and Stellar** are implemented today. Starknet
+**Chains:** **Starknet, Solana, Stellar, and EVM networks** are implemented today. Starknet
 uses the standard OpenZeppelin `AccountUpgradeable` account whose stark key is
 HKDF of the MasterDEK. Solana and Stellar use **native Ed25519** accounts (a
 system account and a classic `G…`) whose spend key is HKDF of the same MasterDEK. A passkey or the
-attested enclave restores that DEK on a new device. All three are available
-through `Cavos.connect({ chains, defaultChain, network })`.
+attested enclave restores that DEK on a new device. On EVM the user has one plain account with the same address on
+every network. All are available through `Cavos.connect({ chains, defaultChain, network })`.
 
-**Direction:** Cavos is an every-chain wallet layer. These three adapters are
+**Direction:** Cavos is an every-chain wallet layer. These adapters are
 the current implementation set, not the boundary of the product. New chains
 join through a chain-native adapter and must pass the same SDK conformance,
 security, and end-to-end validation before being advertised as available.
@@ -469,6 +469,23 @@ const account = new Account({ provider: new RpcProvider({ nodeUrl: "https://..."
 The account is the OpenZeppelin `AccountUpgradeable` (`OZ_ACCOUNT_CLASS_HASH`),
 deployed through the UDC with the public key as salt and constructor argument.
 
+## Quickstart — EVM
+
+```ts
+import { Cavos } from "@cavos/kit";
+
+const session = await Cavos.connect({
+  chains: ["evm"], defaultChain: "evm", network: "testnet",
+  identity, appSalt: "my-app", appId,
+  evmRpcUrls: { 84532: "https://…" },     // a public endpoint is used without one
+});
+const wallet = session.wallet("evm");
+if (wallet.chain === "evm") {
+  const hash = await wallet.transfer({ chainId: 84532, to, amount: 10n ** 15n }); // wei
+  await wallet.waitForReceipt(84532, hash);
+}
+```
+
 ## How signing works
 
 **Starknet:** The stark key signs the transaction hash with no user
@@ -674,6 +691,16 @@ approved.
 - ✅ **Pending control:** Undeployed wallets can `signMessage` using the locally
   held control key before the account exists on-chain.
 
+### EVM
+
+- ✅ One plain account, same address on 51 mainnets and 46 testnets. Key =
+  HKDF(MasterDEK, appSalt).
+- ✅ `CavosEvm`: `connect`, `transfer`, `execute({ chainId, to, value, data })`,
+  `estimateFee`, `signMessage` (EIP-191), `signTypedData` (EIP-712).
+- ✅ `wallet.provider(chainId)`: EIP-1193, for wagmi, viem and ethers.
+- ✅ New device: enclave unwrap or a passkey wrap.
+- The user pays fees in each network's own asset. No sponsorship, no bridging.
+
 ### Every-chain foundation
 
 - ✅ Unified `Cavos.connect({ chains, defaultChain, network })` dispatcher with
@@ -682,7 +709,7 @@ approved.
   remount.
 - ✅ Lazy deploy: connect never deploys; first execute deploys + operates.
 - ✅ Registry lookup-first address resolution.
-- ✅ Unified chain exports include Starknet, Solana, and Stellar adapters.
+- ✅ Unified chain exports include Starknet, Solana, Stellar, and EVM adapters.
 - ✅ **Cavos vault:** web signing keys for every chain live on a Cavos origin,
   with per-app limits and approvals set in the dashboard.
 

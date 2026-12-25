@@ -1,7 +1,7 @@
 {
   "name": "@cavos/kit",
-  "version": "0.7.1",
-  "description": "Embedded Stellar wallet SDK, embedded Solana wallet, and embedded Starknet wallet. Device-native self-custodial accounts for web. React Native is a work in progress.",
+  "version": "0.8.0",
+  "description": "Embedded wallet SDK for Stellar, Solana, Starknet and EVM networks. Device-native self-custodial accounts for web. React Native is a work in progress.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/cavos-labs/kit.git"
@@ -44,6 +44,11 @@
       "types": "./dist/stellar.d.ts",
       "require": "./dist/stellar.js",
       "import": "./dist/stellar.mjs"
+    },
+    "./evm": {
+      "types": "./dist/evm.d.ts",
+      "require": "./dist/evm.js",
+      "import": "./dist/evm.mjs"
     },
     "./vault": {
       "types": "./dist/vault/index.d.ts",
@@ -94,7 +99,8 @@
     "@stellar/stellar-sdk": "^16.0.1",
     "@turnkey/sdk-browser": "^6.1.1",
     "buffer": "^6.0.3",
-    "starknet": "^10.5.0"
+    "starknet": "^10.5.0",
+    "viem": "2.58.15"
   },
   "peerDependencies": {
     "@expo/config-plugins": ">=7",

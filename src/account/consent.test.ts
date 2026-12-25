@@ -1,5 +1,8 @@
 import { ed25519 } from "@noble/curves/ed25519";
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { keccak_256 } from "@noble/hashes/sha3";
 import { ec, hash } from "starknet";
+import { publicKeyToAddress } from "viem/accounts";
 import { starknetAddressFromPublicKey } from "../chains/starknet/keys";
 import { bytesToBase64Url, utf8ToBytes } from "../crypto/encoding";
 import { generateMasterDEK, parseMasterDEK } from "../secret/dek";
@@ -61,6 +64,17 @@ describe("consent", () => {
     expect(ec.starkCurve.verify(compact, digest, proof.public_key)).toBe(true);
     const x = proof.public_key.slice(2, 66);
     expect(starknetAddressFromPublicKey(`0x${x}`)).toBe(nativeAddress(bytes, "starknet", parseAppSalt(SALT)));
+  });
+
+  it("signs with the EVM key, without the prefix every page-made message has", () => {
+    const bytes = generateMasterDEK();
+    const text = challenge({ ...valid, action: "delete_account" });
+    const proof = signConsent(parseMasterDEK(bytes), "evm", SALT, text);
+    expect(proof.public_key).toMatch(/^04[0-9a-f]{128}$/);
+    expect(proof.signature[0]).toMatch(/^[0-9a-f]{128}$/);
+    const digest = keccak_256(utf8ToBytes(consentMessage(text)));
+    expect(secp256k1.verify(proof.signature[0], digest, proof.public_key)).toBe(true);
+    expect(publicKeyToAddress(`0x${proof.public_key}`)).toBe(nativeAddress(bytes, "evm", parseAppSalt(SALT)));
   });
 
   it("zeroizes the DEK it was given", () => {

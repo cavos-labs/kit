@@ -11,12 +11,14 @@ import {
   Address,
   Asset,
   Keypair,
+  Memo,
   MuxedAccount,
   Networks,
   Operation,
   StrKey,
   TransactionBuilder,
   hash,
+  nativeToScVal,
   xdr,
 } from "@stellar/stellar-sdk";
 import type { VaultPolicy } from "./limits";
@@ -67,7 +69,14 @@ describe("evaluate", () => {
     limits: [{ chain: "solana", asset: "SOL", perTx: "0.1", perDay: "0.5" }],
   };
   const sol = (lamports: bigint) => ({ asset: "SOL", amount: lamports, decimals: 9 });
-  const parsed = (spends: ParsedTx["spends"], flagged = false): ParsedTx => ({ spends, lines: [], flagged });
+  const parsed = (spends: ParsedTx["spends"], flagged = false): ParsedTx => ({ chain: "solana", spends, lines: [], flagged });
+
+  it("never applies one chain's limit to another", () => {
+    const eth: VaultPolicy = { overLimit: "ask", limits: [{ chain: "starknet", asset: "ETH", perTx: "1", perDay: "1" }] };
+    const spend = { spends: [{ asset: "ETH", amount: 1n, decimals: 18 }], lines: [], flagged: false };
+    expect(evaluate({ chain: "starknet", ...spend }, none, eth)).toBe("sign");
+    expect(evaluate({ chain: "solana", ...spend }, none, eth)).toBe("confirm");
+  });
 
   it("signs a spend inside the per-transaction and daily limits", () => {
     expect(evaluate(parsed([sol(50_000_000n)]), none, policy)).toBe("sign");
@@ -152,7 +161,26 @@ describe("parseSolanaMessage", () => {
 
   it("flags a system instruction other than a transfer, such as assign", () => {
     const ix = SystemProgram.assign({ accountPubkey: owner, programId: SolanaKeypair.generate().publicKey });
-    expect(parseSolanaMessage(solanaMessage(owner, ix), account).flagged).toBe(true);
+    expect(parseSolanaMessage(solanaMessage(owner, ix), account)).toMatchObject({
+      flagged: true,
+      lines: [{ text: "Hand this account over to a program" }],
+    });
+  });
+
+  it("names a token approval and who gets it", () => {
+    const [source, thief] = [0, 1].map(() => SolanaKeypair.generate().publicKey);
+    const ix = new TransactionInstruction({
+      programId: TOKEN_PROGRAM,
+      keys: [
+        { pubkey: source, isSigner: false, isWritable: true },
+        { pubkey: thief, isSigner: false, isWritable: false },
+        { pubkey: owner, isSigner: true, isWritable: false },
+      ],
+      data: Buffer.from([4, 255, 255, 255, 255, 255, 255, 255, 255]),
+    });
+    expect(parseSolanaMessage(solanaMessage(owner, ix), account).lines).toEqual([
+      { kind: "action", text: "Let another address spend your tokens", target: thief.toBase58() },
+    ]);
   });
 
   it("counts the fee, priority fee included, when the account pays it", () => {
@@ -263,6 +291,63 @@ describe("parseStellarTransaction", () => {
       const bump = TransactionBuilder.buildFeeBumpTransaction(muxed, "200", inner as never, Networks.TESTNET);
       expect(parseStellarTransaction(bump.toXDR(), Networks.TESTNET, account).flagged).toBe(true);
     });
+  });
+
+  it("asks before signing in to another service or touching data that is not the kit's", () => {
+    const read = (sequence: string, name: string, value: string | null) =>
+      parseStellarTransaction(
+        new TransactionBuilder(new Account(account, sequence), { fee: "100", networkPassphrase: Networks.TESTNET })
+          .addOperation(Operation.manageData({ name, value }))
+          .setTimeout(30)
+          .build()
+          .toXDR(),
+        Networks.TESTNET,
+        account,
+      );
+    const signIn = read("-1", "anchor.example auth", "nonce");
+    expect(signIn).toMatchObject({ flagged: true, lines: [{ text: "Sign in to anchor.example" }] });
+    expect(read("1", "profile", "x").flagged).toBe(true);
+    expect(read("1", "cv:m", null).flagged).toBe(true);
+  });
+
+  it("counts a large fee as spent, and shows the memo and where a merge goes", () => {
+    const build = (fee: string, op: xdr.Operation) =>
+      new TransactionBuilder(new Account(account, "1"), { fee, networkPassphrase: Networks.TESTNET })
+        .addOperation(op)
+        .addMemo(Memo.text("deposit 7"))
+        .setTimeout(30)
+        .build()
+        .toXDR();
+    const pay = Operation.payment({ destination: other, asset: Asset.native(), amount: "1" });
+    const parsed = parseStellarTransaction(build("50000000", pay), Networks.TESTNET, account);
+    expect(parsed.spends).toContainEqual({ asset: "XLM", amount: 50_000_000n, decimals: 7 });
+    expect(parsed.fee).toEqual({ amount: "5", asset: "XLM" });
+    expect(parsed.lines).toContainEqual({ kind: "action", text: 'With the memo "deposit 7"' });
+    const merge = parseStellarTransaction(build("100", Operation.accountMerge({ destination: other })), Networks.TESTNET, account);
+    expect(merge.lines[0]).toMatchObject({ target: other });
+  });
+
+  it("shows the calls a contract call authorises below it", () => {
+    const [outer, token] = [8, 9].map((fill) => StrKey.encodeContract(Buffer.alloc(32, fill)));
+    const invocation = (contract: string, functionName: string, args: xdr.ScVal[], subInvocations: xdr.SorobanAuthorizedInvocation[]) =>
+      new xdr.SorobanAuthorizedInvocation({
+        function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+          new xdr.InvokeContractArgs({ contractAddress: Address.fromString(contract).toScAddress(), functionName, args }),
+        ),
+        subInvocations,
+      });
+    const transfer = invocation(token, "transfer", [Address.fromString(other).toScVal(), nativeToScVal(10n ** 12n, { type: "i128" })], []);
+    const auth = [
+      new xdr.SorobanAuthorizationEntry({
+        credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+        rootInvocation: invocation(outer, "claim_reward", [], [transfer]),
+      }),
+    ];
+    const envelope = stellarTx(account, Operation.invokeContractFunction({ contract: outer, function: "claim_reward", args: [], auth }));
+    expect(parseStellarTransaction(envelope, Networks.TESTNET, account).lines).toEqual([
+      { kind: "action", text: "Call claim_reward", target: outer },
+      { kind: "action", text: `Call transfer with ${other}, 1000000000000`, target: token },
+    ]);
   });
 
   it("lets account setup through", () => {

@@ -22,7 +22,7 @@ export const CAVOS_PAYMASTER_URL: Record<StarknetNetwork, string> = {
 /**
  * OpenZeppelin `AccountUpgradeable` v3.0.0 class hash (Scarb 2.13.1,
  * `--release`), declared on mainnet and Sepolia. Pinned forever: the account
- * address derives from it, and `ensureEnclave` clears the local wrap when the
+ * address derives from it, and `ensureEnclave` ignores the local wrap when the
  * derived address differs from the registered one. Later implementation changes go through the account's
  * `upgrade`, which keeps the address.
  */

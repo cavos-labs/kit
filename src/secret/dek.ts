@@ -6,21 +6,21 @@ declare const ed25519SeedBrand: unique symbol;
 /** 32-byte account secret. Lives in the sealed record. Never a spend key by itself. */
 export type MasterDEK = Uint8Array & { readonly [masterDekBrand]: "MasterDEK" };
 
-/** 32-byte Ed25519 seed for one chain. HKDF of a MasterDEK. Import then zeroize. */
+/** The 32 secret bytes for one chain, whatever its curve. HKDF of a MasterDEK. Import then zeroize. */
 export type Ed25519Seed = Uint8Array & { readonly [ed25519SeedBrand]: "Ed25519Seed" };
 
 export function parseMasterDEK(bytes: Uint8Array): MasterDEK {
   if (bytes.length !== 32) {
     throw new Error("kit/secret: MasterDEK must be 32 bytes");
   }
-  return bytes.slice() as MasterDEK;
+  return Uint8Array.from(bytes) as MasterDEK;
 }
 
 export function parseEd25519Seed(bytes: Uint8Array): Ed25519Seed {
   if (bytes.length !== 32) {
     throw new Error("kit/secret: Ed25519Seed must be 32 bytes");
   }
-  return bytes.slice() as Ed25519Seed;
+  return Uint8Array.from(bytes) as Ed25519Seed;
 }
 
 export function generateMasterDEK(): MasterDEK {

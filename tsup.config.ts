@@ -11,6 +11,7 @@ export default defineConfig([{
     "src/starknet.ts",
     "src/solana.ts",
     "src/stellar.ts",
+    "src/evm.ts",
     "src/vault/index.ts",
   ],
   format: ["cjs", "esm"],
@@ -36,6 +37,7 @@ export default defineConfig([{
   entry: {
     "vault-host": "src/vault/browser/host.ts",
     "vault-confirm": "src/vault/browser/confirm.ts",
+    "vault-login": "src/vault/browser/login.ts",
   },
   outDir: "dist/vault-browser",
   format: ["iife"],

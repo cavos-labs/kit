@@ -11,7 +11,7 @@ const HAIRLINE = "rgba(255, 255, 255, 0.16)";
 const WELL = "rgba(255, 255, 255, 0.08)";
 const SCRIM = "rgba(12, 8, 38, 0.56)";
 const MONO = '"Geist Mono", ui-monospace, "SF Mono", Menlo, monospace';
-const FONT = '"Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
+export const FONT = '"Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
 const EASE_OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
 const EASE_DRAWER = "cubic-bezier(0.32, 0.72, 0, 1)";
 
@@ -121,7 +121,9 @@ export function armableButton(label: string): Armable {
   node.append(base, fill);
 
   let sweep: Animation | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const disarm = () => {
+    clearTimeout(timer);
     sweep?.cancel();
     fill.style.clipPath = "inset(0 100% 0 0)";
     node.dataset.rest = unarmed;
@@ -135,17 +137,17 @@ export function armableButton(label: string): Armable {
     disarm,
     arm(ms) {
       disarm();
-      sweep = fill.animate([{ clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0% 0 0)" }], {
-        duration: reducedMotion() ? 1 : ms,
-        easing: "linear",
-      });
-      sweep.onfinish = () => {
+      // Without motion the wait is the same: it is there to protect, not to decorate.
+      if (!reducedMotion()) {
+        sweep = fill.animate([{ clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0% 0 0)" }], { duration: ms, easing: "linear" });
+      }
+      timer = setTimeout(() => {
         fill.style.clipPath = "inset(0 0 0 0)";
         node.dataset.rest = WHITE;
         node.style.background = WHITE;
         node.disabled = false;
         node.style.cursor = "pointer";
-      };
+      }, ms);
     },
   };
 }
@@ -180,6 +182,7 @@ export interface Sheet {
 }
 
 let sheets = 0;
+const STICKY_FROM_HEIGHT = 480;
 
 /**
  * The Cavos card: an indigo panel over a scrim, centred on desktop and a
@@ -207,7 +210,7 @@ export function sheet(options: { overlay: boolean }): Sheet {
     maxHeight: "100%",
     overflowY: "auto",
     boxSizing: "border-box",
-    padding: mobile ? "24px 20px calc(20px + env(safe-area-inset-bottom))" : "28px",
+    padding: mobile ? "24px 20px 0" : "28px 28px 0",
     borderRadius: mobile ? "20px 20px 0 0" : options.overlay ? "18px" : "0",
     // A faint light from the top right, as on the Cavos demo; flat indigo reads as a sticker.
     background: `radial-gradient(420px 220px at 88% -12%, rgba(255,255,255,0.16), transparent 62%), ${INDIGO}`,
@@ -239,7 +242,20 @@ export function sheet(options: { overlay: boolean }): Sheet {
   title.id = `${id}-title`;
   const body = el("div", { fontSize: "15px", lineHeight: "1.5", color: SOFT, letterSpacing: "-0.006em" });
   body.id = `${id}-body`;
-  const actions = el("div", { display: "flex", flexDirection: "column", gap: "8px", marginTop: "28px" });
+  const actions = el("div", {
+    bottom: "0",
+    display: "flex",
+    flexDirection: "column",
+    gap: "8px",
+    marginTop: "12px",
+    padding: mobile ? "16px 0 calc(20px + env(safe-area-inset-bottom))" : "16px 0 28px",
+    background: INDIGO,
+  });
+  // In view while longer content scrolls behind them. On a short screen they
+  // would hide that content, so there they come after it.
+  const placeActions = () => (actions.style.position = window.innerHeight < STICKY_FROM_HEIGHT ? "static" : "sticky");
+  placeActions();
+  window.addEventListener("resize", placeActions);
   inner.append(header, title, body, actions);
   card.append(inner);
   root.append(card);
@@ -263,6 +279,7 @@ export function sheet(options: { overlay: boolean }): Sheet {
     body,
     actions,
     async close() {
+      window.removeEventListener("resize", placeActions);
       // Leave the way it came, faster than it arrived.
       const duration = still ? 120 : mobile ? 240 : 160;
       card.animate([...enter].reverse(), { duration, easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" });
@@ -294,9 +311,9 @@ export function amountHero(amount: string, asset: string): HTMLDivElement {
 export interface Detail {
   label: string;
   value: string;
-  /** Shown on hover and selectable in full, when `value` is shortened. */
-  full?: string;
   mono?: boolean;
+  /** For a label that is a sentence: it takes the whole width, with the value under it. */
+  stacked?: boolean;
 }
 
 /** Label and value pairs separated by hairlines, no box. */
@@ -305,9 +322,10 @@ export function details(rows: Detail[]): HTMLDListElement {
   for (const row of rows) {
     const line = el("div", {
       display: "flex",
+      flexDirection: row.stacked ? "column" : "row",
       justifyContent: "space-between",
-      alignItems: "baseline",
-      gap: "16px",
+      alignItems: row.stacked ? "stretch" : "baseline",
+      gap: row.stacked ? "4px" : "16px",
       padding: "12px 0",
       borderTop: `1px solid ${HAIRLINE}`,
     });
@@ -317,20 +335,43 @@ export function details(rows: Detail[]): HTMLDListElement {
       fontFamily: row.mono ? MONO : "inherit",
       fontWeight: "500",
       color: WHITE,
-      textAlign: "right",
+      textAlign: row.stacked ? "left" : "right",
       minWidth: "0",
       overflowWrap: "anywhere",
       userSelect: "all",
     }, row.value);
-    if (row.full) value.title = row.full;
-    line.append(el("dt", { fontSize: "14px", color: SOFT, flexShrink: "0" }, row.label), value);
+    const label = el("dt", row.stacked
+      ? { fontSize: "15px", fontWeight: "500", color: WHITE, overflowWrap: "anywhere" }
+      : { fontSize: "14px", color: SOFT, flexShrink: "0" }, row.label);
+    line.append(label);
+    if (row.value) line.append(value);
     list.append(line);
   }
   return list;
 }
 
-export function shortAddress(address: string): string {
-  return address.length > 16 ? `${address.slice(0, 6)}…${address.slice(-6)}` : address;
+/** Text to sign, whole. It scrolls inside, so it cannot push the buttons away. */
+export function messageBox(text: string): HTMLPreElement {
+  const box = el("pre", {
+    margin: "0 0 16px",
+    padding: "12px 14px",
+    maxHeight: "min(240px, 32vh)",
+    overflow: "auto",
+    overscrollBehavior: "contain",
+    whiteSpace: "pre-wrap",
+    overflowWrap: "anywhere",
+    borderRadius: "10px",
+    border: `1px solid ${HAIRLINE}`,
+    background: "rgba(255,255,255,0.08)",
+    color: WHITE,
+    fontFamily: "inherit",
+    fontSize: "13px",
+    lineHeight: "1.45",
+  }, text);
+  box.tabIndex = 0;
+  box.setAttribute("role", "region");
+  box.setAttribute("aria-label", "Message");
+  return box;
 }
 
 /** For screens whose headline is the amount: the h1 stays for screen readers but reads as a label. */

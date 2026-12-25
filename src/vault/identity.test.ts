@@ -117,12 +117,13 @@ describe("sessions", () => {
 describe("the vault's gatekeeper", () => {
   afterEach(() => WebCryptoLoginKey.remove(APP_ID));
 
-  async function gatekeeper(settings: Partial<IdentitySettings> = {}) {
+  async function gatekeeper(settings: Partial<IdentitySettings> = {}, app: { appUuid?: string; vaultLogin?: boolean } = {}) {
     const google = await signer("g1");
     const external = await signer("e1");
     const sessions = memorySessions();
     const gate = createGatekeeper({
       appId: APP_ID,
+      ...app,
       backendUrl: "https://cavos.test",
       settings: { google: [GOOGLE_CLIENT], apple: [], ...settings },
       sessions,
@@ -157,6 +158,22 @@ describe("the vault's gatekeeper", () => {
     const elsewhere = await google.sign({ iss: GOOGLE, aud: GOOGLE_CLIENT, sub: "u1", exp: future, nonce: `${APP_ID}.${"x".repeat(43)}` });
     await expect(gate.admit("u1", elsewhere)).rejects.toThrow("does not match this sign-in");
     await expect(gate.admit("u1", null)).rejects.toThrow(SIGN_IN_REQUIRED);
+  });
+
+  it("refuses a token the user got by signing in to another app", async () => {
+    const { gate, signIn } = await gatekeeper({}, { appUuid: "11111111-1111-4111-8111-111111111111" });
+    await expect(gate.admit("u1", await signIn("u1"))).rejects.toThrow("does not match this sign-in");
+    const own = await gatekeeper({}, { appUuid: APP_ID });
+    await expect(own.gate.admit("u1", await own.signIn("u1"))).resolves.toBeUndefined();
+  });
+
+  it("takes no Google token from the page when the app signs in through the vault", async () => {
+    const { gate, signIn } = await gatekeeper({}, { appUuid: APP_ID, vaultLogin: true });
+    const token = await signIn("u1");
+    await expect(gate.admit("u1", token)).rejects.toThrow(SIGN_IN_REQUIRED);
+    const key = await WebCryptoLoginKey.load(APP_ID);
+    await gate.signInWith(token, loginNonceOf(key!.publicKeyRaw()), false);
+    await expect(gate.admit("u1", null)).resolves.toBeUndefined();
   });
 
   it("refuses a forged token", async () => {

@@ -1,5 +1,7 @@
+import { CavosEvm } from "./chains/evm/CavosEvm";
 import { CavosSolana } from "./chains/solana/CavosSolana";
 import { CavosStarknet } from "./chains/starknet/CavosStarknet";
+import type { EvmEnvironment } from "./chains/evm/networks";
 import type { SolanaRelayer } from "./chains/solana/SolanaRelayer";
 import { TollClient } from "./chains/solana/TollClient";
 import type { SolanaNetwork } from "./chains/solana/constants";
@@ -11,6 +13,7 @@ import type { StarknetNetwork } from "./chains/starknet/constants";
 import type { Keypair as StellarKeypair } from "@stellar/stellar-sdk";
 import type { AuthProvider, Identity } from "./auth/AuthProvider";
 import type { WalletRegistry } from "./registry/WalletRegistry";
+import { unknownChain, type NativeChain } from "./secret/derive";
 import { deviceFactorFromUnwrapKey } from "./secret/factor";
 import type { WrapStore } from "./secret/DeviceSecret";
 import type { SocialRecoveryClient } from "./recovery/SocialRecoveryClient";
@@ -19,7 +22,7 @@ import type { PasskeyPrfProvider } from "./signer/PasskeyProvider";
 import { VaultClient } from "./vault/VaultClient";
 
 /** The chains the unified `Cavos.connect` can target. */
-export type Chain = "starknet" | "solana" | "stellar";
+export type Chain = NativeChain;
 
 /**
  * Environment selector. `Cavos.connect` resolves it to the chain's concrete
@@ -36,6 +39,11 @@ const SOLANA_ENV: Record<NetworkEnv, SolanaNetwork> = {
   mainnet: "solana-mainnet",
   testnet: "solana-devnet",
 };
+/** Every mainnet, or every testnet: one address, and each transaction names its chain id. */
+const EVM_ENV: Record<NetworkEnv, EvmEnvironment> = {
+  mainnet: "evm-mainnet",
+  testnet: "evm-testnet",
+};
 const STELLAR_ENV: Record<NetworkEnv, StellarNetwork> = {
   mainnet: "stellar-mainnet",
   testnet: "stellar-testnet",
@@ -50,7 +58,7 @@ const STELLAR_ENV: Record<NetworkEnv, StellarNetwork> = {
 export type ChainStatus = "undeployed" | "ready" | "needs-device-approval";
 
 /** A connected wallet: discriminated by `chain`, so `execute()` stays native. */
-export type CavosWallet = CavosStarknet | CavosSolana | CavosStellar;
+export type CavosWallet = CavosStarknet | CavosSolana | CavosStellar | CavosEvm;
 
 /**
  * Multi-chain session returned by `Cavos.connect` when multiple chains are configured.
@@ -60,13 +68,13 @@ export type CavosWallet = CavosStarknet | CavosSolana | CavosStellar;
  * Type-narrow on `wallet.chain` before calling chain-specific `execute()`.
  */
 export interface CavosSession {
-  /** The configured chains for this session. */
+  /** The chains that opened. Another chain that could not is left out, and `wallet(chain)` throws its reason. */
   readonly chains: Chain[];
   /** The default chain for this session. */
   readonly defaultChain: Chain;
   /**
    * Get the wallet for a specific configured chain. Throws if the chain is not
-   * in the session's configured `chains`.
+   * configured, or if it could not be opened.
    */
   wallet(chain: Chain): CavosWallet;
   /**
@@ -127,7 +135,15 @@ export interface ConnectOptions {
    * `starknet_call` with "Method not found" — so this wins over `rpcUrl` for
    * the chain it names.
    */
-  rpcUrls?: Partial<Record<Chain, string>>;
+  rpcUrls?: Partial<Record<Exclude<Chain, "evm">, string>>;
+
+  // --- EVM-only ---
+  /**
+   * RPC endpoints by chain id, such as `{ 8453: "https://…" }`. Networks you
+   * leave out use a public endpoint, which is rate-limited: set your own in
+   * production.
+   */
+  evmRpcUrls?: Readonly<Record<number, string>>;
 
   // --- Starknet-only ---
   /** Cavos paymaster API key (sponsors deploy + execute). Required for Starknet. */
@@ -169,7 +185,7 @@ export interface ConnectOptions {
   createStellarDeviceKey?: (keyId: string) => Promise<DeviceUnwrapKey>;
 
   /**
-   * Where this device keeps the Solana and Starknet account key, wrapped to its
+   * Where this device keeps the account key of the native chains, wrapped to its
    * device key. Defaults to IndexedDB in the browser; React Native passes the
    * platform store.
    */
@@ -198,7 +214,7 @@ export type ConnectStatus = "undeployed" | "ready" | "needs-device-approval";
  * session it sends every chain's calls to one node, and the node that is wrong
  * answers "Method not found" rather than failing usefully.
  */
-function rpcFor(chain: Chain, opts: ConnectOptions): string | undefined {
+function rpcFor(chain: Exclude<Chain, "evm">, opts: ConnectOptions): string | undefined {
   const named = opts.rpcUrls?.[chain];
   if (named) return named;
   const configured = opts.chains ?? (opts.chain ? [opts.chain] : []);
@@ -249,22 +265,30 @@ async function connect(opts: ConnectOptions): Promise<CavosWallet & CavosSession
   const identity = opts.identity ?? (opts.auth ? await opts.auth.authenticate() : undefined);
   if (!identity) throw new Error("kit: connect requires `identity` or `auth`");
 
-  const wallets = await Promise.all(
-    configuredChains.map((chain) => connectSingleChain(chain, { ...opts, identity })),
+  // A chain that cannot open must not keep the user out of the others.
+  const walletMap = new Map<Chain, CavosWallet>();
+  const failures = new Map<Chain, unknown>();
+  await Promise.all(
+    configuredChains.map((chain) =>
+      connectSingleChain(chain, { ...opts, identity }).then(
+        (wallet) => walletMap.set(chain, wallet),
+        (error: unknown) => failures.set(chain, error),
+      ),
+    ),
   );
 
-  const walletMap = new Map<Chain, CavosWallet>();
-  for (let i = 0; i < configuredChains.length; i++) {
-    walletMap.set(configuredChains[i], wallets[i]);
+  const defaultWallet = walletMap.get(defaultChain);
+  if (!defaultWallet) throw failures.get(defaultChain);
+  for (const [chain, error] of failures) {
+    console.warn(`[cavos] could not open ${chain}: ${error instanceof Error ? error.message : error}`);
   }
 
-  const defaultWallet = walletMap.get(defaultChain)!;
-
   const session: CavosSession = {
-    chains: configuredChains,
+    chains: configuredChains.filter((chain) => walletMap.has(chain)),
     defaultChain,
     wallet(chain: Chain): CavosWallet {
       const w = walletMap.get(chain);
+      if (failures.has(chain)) throw failures.get(chain);
       if (!w) {
         throw new Error(`kit: chain "${chain}" is not configured in this session. Configured chains: [${configuredChains.join(", ")}]`);
       }
@@ -281,62 +305,78 @@ async function connect(opts: ConnectOptions): Promise<CavosWallet & CavosSession
   return Object.assign(defaultWallet, session);
 }
 
-async function connectSingleChain(
-  chain: Chain,
-  opts: ConnectOptions & { identity: Identity },
-): Promise<CavosWallet> {
-  if (chain === "solana") {
-    const keyId = `${opts.identity.userId}:${opts.appSalt}`;
-    const vault = vaultFor(opts);
-    const unwrapKey = vault
-      ? undefined
-      : opts.stellarDeviceKey ?? (opts.createStellarDeviceKey ? await opts.createStellarDeviceKey(keyId) : undefined);
-    return CavosSolana.connect({
-      network: SOLANA_ENV[opts.network],
-      identity: opts.identity,
-      appSalt: opts.appSalt,
-      ...(opts.auth ? { auth: opts.auth } : {}),
-      ...(opts.appId ? { appId: opts.appId } : {}),
-      ...(opts.environment ? { environment: opts.environment } : {}),
-      ...(opts.backendUrl ? { backendUrl: opts.backendUrl } : {}),
-      ...(opts.registry ? { registry: opts.registry } : {}),
-      ...(rpcFor('solana', opts) ? { rpcUrl: rpcFor('solana', opts)! } : {}),
-      ...(opts.relayer ? { relayer: opts.relayer } : {}),
-      toll: new TollClient(opts.tollUrl ? { baseUrl: opts.tollUrl } : {}),
-      ...(opts.socialRecovery ? { socialRecovery: opts.socialRecovery } : {}),
-      ...(opts.socialRecoveryCredential ? { credential: opts.socialRecoveryCredential } : {}),
-      ...(opts.passkeyPrf ? { passkey: opts.passkeyPrf } : {}),
-      ...(unwrapKey ? { factor: deviceFactorFromUnwrapKey(unwrapKey) } : {}),
-      ...(opts.wrapStore ? { wrapStore: opts.wrapStore } : {}),
-      ...(vault ? { vault } : {}),
-    });
+type SingleChainOptions = ConnectOptions & { identity: Identity };
+
+async function connectSingleChain(chain: Chain, opts: SingleChainOptions): Promise<CavosWallet> {
+  switch (chain) {
+    case "solana":
+      return connectSolana(opts);
+    case "stellar":
+      return connectStellar(opts);
+    case "starknet":
+      return connectStarknet(opts);
+    case "evm":
+      return connectEvm(opts);
+    default:
+      return unknownChain(chain);
   }
-  if (chain === "stellar") {
-    const keyId = `${opts.identity.userId}:${opts.appSalt}`;
-    const vault = vaultFor(opts);
-    const deviceKey = vault
-      ? undefined
-      : opts.stellarDeviceKey
-        ?? (opts.createStellarDeviceKey
-          ? await opts.createStellarDeviceKey(keyId)
-          : await loadDefaultWebDeviceKey(keyId));
-    return CavosStellar.connect({
-      network: STELLAR_ENV[opts.network],
-      identity: opts.identity,
-      appSalt: opts.appSalt,
-      deviceKey,
-      ...(opts.auth ? { auth: opts.auth } : {}),
-      ...(opts.appId ? { appId: opts.appId } : {}),
-      ...(opts.environment ? { environment: opts.environment } : {}),
-      ...(opts.backendUrl ? { backendUrl: opts.backendUrl } : {}),
-      ...(opts.stellarRelayer ? { relayer: opts.stellarRelayer } : {}),
-      ...(opts.stellarSourceKeypair ? { sourceKeypair: opts.stellarSourceKeypair } : {}),
-      ...(opts.socialRecovery ? { socialRecovery: opts.socialRecovery } : {}),
-      ...(opts.socialRecoveryCredential ? { credential: opts.socialRecoveryCredential } : {}),
-      ...(opts.passkeyPrf ? { passkey: opts.passkeyPrf } : {}),
-      ...(vault ? { vault } : {}),
-    });
-  }
+}
+
+async function connectSolana(opts: SingleChainOptions): Promise<CavosWallet> {
+  const keyId = `${opts.identity.userId}:${opts.appSalt}`;
+  const vault = vaultFor(opts);
+  const unwrapKey = vault
+    ? undefined
+    : opts.stellarDeviceKey ?? (opts.createStellarDeviceKey ? await opts.createStellarDeviceKey(keyId) : undefined);
+  return CavosSolana.connect({
+    network: SOLANA_ENV[opts.network],
+    identity: opts.identity,
+    appSalt: opts.appSalt,
+    ...(opts.auth ? { auth: opts.auth } : {}),
+    ...(opts.appId ? { appId: opts.appId } : {}),
+    ...(opts.environment ? { environment: opts.environment } : {}),
+    ...(opts.backendUrl ? { backendUrl: opts.backendUrl } : {}),
+    ...(opts.registry ? { registry: opts.registry } : {}),
+    ...(rpcFor('solana', opts) ? { rpcUrl: rpcFor('solana', opts)! } : {}),
+    ...(opts.relayer ? { relayer: opts.relayer } : {}),
+    toll: new TollClient(opts.tollUrl ? { baseUrl: opts.tollUrl } : {}),
+    ...(opts.socialRecovery ? { socialRecovery: opts.socialRecovery } : {}),
+    ...(opts.socialRecoveryCredential ? { credential: opts.socialRecoveryCredential } : {}),
+    ...(opts.passkeyPrf ? { passkey: opts.passkeyPrf } : {}),
+    ...(unwrapKey ? { factor: deviceFactorFromUnwrapKey(unwrapKey) } : {}),
+    ...(opts.wrapStore ? { wrapStore: opts.wrapStore } : {}),
+    ...(vault ? { vault } : {}),
+  });
+}
+
+async function connectStellar(opts: SingleChainOptions): Promise<CavosWallet> {
+  const keyId = `${opts.identity.userId}:${opts.appSalt}`;
+  const vault = vaultFor(opts);
+  const deviceKey = vault
+    ? undefined
+    : opts.stellarDeviceKey
+      ?? (opts.createStellarDeviceKey
+        ? await opts.createStellarDeviceKey(keyId)
+        : await loadDefaultWebDeviceKey(keyId));
+  return CavosStellar.connect({
+    network: STELLAR_ENV[opts.network],
+    identity: opts.identity,
+    appSalt: opts.appSalt,
+    deviceKey,
+    ...(opts.auth ? { auth: opts.auth } : {}),
+    ...(opts.appId ? { appId: opts.appId } : {}),
+    ...(opts.environment ? { environment: opts.environment } : {}),
+    ...(opts.backendUrl ? { backendUrl: opts.backendUrl } : {}),
+    ...(opts.stellarRelayer ? { relayer: opts.stellarRelayer } : {}),
+    ...(opts.stellarSourceKeypair ? { sourceKeypair: opts.stellarSourceKeypair } : {}),
+    ...(opts.socialRecovery ? { socialRecovery: opts.socialRecovery } : {}),
+    ...(opts.socialRecoveryCredential ? { credential: opts.socialRecoveryCredential } : {}),
+    ...(opts.passkeyPrf ? { passkey: opts.passkeyPrf } : {}),
+    ...(vault ? { vault } : {}),
+  });
+}
+
+async function connectStarknet(opts: SingleChainOptions): Promise<CavosWallet> {
   if (!opts.paymasterApiKey) {
     throw new Error("kit: `paymasterApiKey` is required for Starknet connections");
   }
@@ -357,6 +397,31 @@ async function connectSingleChain(
     ...(opts.registry ? { registry: opts.registry } : {}),
     ...(opts.paymasterUrl ? { paymasterUrl: opts.paymasterUrl } : {}),
     ...(rpcFor('starknet', opts) ? { rpcUrl: rpcFor('starknet', opts)! } : {}),
+    ...(opts.socialRecovery ? { socialRecovery: opts.socialRecovery } : {}),
+    ...(opts.socialRecoveryCredential ? { credential: opts.socialRecoveryCredential } : {}),
+    ...(opts.passkeyPrf ? { passkey: opts.passkeyPrf } : {}),
+    ...(unwrapKey ? { factor: deviceFactorFromUnwrapKey(unwrapKey) } : {}),
+    ...(opts.wrapStore ? { wrapStore: opts.wrapStore } : {}),
+    ...(vault ? { vault } : {}),
+  });
+}
+
+async function connectEvm(opts: SingleChainOptions): Promise<CavosWallet> {
+  const keyId = `${opts.identity.userId}:${opts.appSalt}`;
+  const vault = vaultFor(opts);
+  const unwrapKey = vault
+    ? undefined
+    : opts.stellarDeviceKey ?? (opts.createStellarDeviceKey ? await opts.createStellarDeviceKey(keyId) : undefined);
+  return CavosEvm.connect({
+    network: EVM_ENV[opts.network],
+    identity: opts.identity,
+    appSalt: opts.appSalt,
+    ...(opts.auth ? { auth: opts.auth } : {}),
+    ...(opts.appId ? { appId: opts.appId } : {}),
+    ...(opts.environment ? { environment: opts.environment } : {}),
+    ...(opts.backendUrl ? { backendUrl: opts.backendUrl } : {}),
+    ...(opts.registry ? { registry: opts.registry } : {}),
+    ...(opts.evmRpcUrls ? { rpcUrls: opts.evmRpcUrls } : {}),
     ...(opts.socialRecovery ? { socialRecovery: opts.socialRecovery } : {}),
     ...(opts.socialRecoveryCredential ? { credential: opts.socialRecoveryCredential } : {}),
     ...(opts.passkeyPrf ? { passkey: opts.passkeyPrf } : {}),

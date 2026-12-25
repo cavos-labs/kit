@@ -12,6 +12,8 @@ export interface TokenIssuer {
 export interface TokenClaims {
   sub: string;
   nonce?: unknown;
+  email?: unknown;
+  name?: unknown;
 }
 
 export type JwksLoader = (url: string) => Promise<JsonWebKey[]>;
@@ -77,7 +79,7 @@ export async function verifyIdToken(
     throw rejected("it has expired");
   }
   if (typeof claims.sub !== "string" || !claims.sub) throw rejected("it names no user");
-  return { sub: claims.sub, nonce: claims.nonce };
+  return { sub: claims.sub, nonce: claims.nonce, email: claims.email, name: claims.name };
 }
 
 async function fetchJwks(url: string): Promise<JsonWebKey[]> {

@@ -34,7 +34,7 @@ export class WebCryptoDeviceUnwrapKey implements DeviceUnwrapKey {
     readonly keyId: string,
   ) {}
 
-  /** Create a fresh device unwrap key and persist it. */
+  /** Create a device unwrap key and persist it, unless one is stored by then: that one is returned. */
   static async create(opts: WebCryptoUnwrapKeyOptions): Promise<WebCryptoDeviceUnwrapKey> {
     assertSecureContext();
     const pair = await crypto.subtle.generateKey(
@@ -43,8 +43,8 @@ export class WebCryptoDeviceUnwrapKey implements DeviceUnwrapKey {
       ["deriveBits"],
     );
     const publicRaw = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)); // 65 bytes
-    await idbPut(opts.keyId, { privateKey: pair.privateKey, publicRaw });
-    return new WebCryptoDeviceUnwrapKey(pair.privateKey, publicRaw, opts.keyId);
+    const stored = await idbAdd(opts.keyId, { privateKey: pair.privateKey, publicRaw });
+    return new WebCryptoDeviceUnwrapKey(stored.privateKey, stored.publicRaw, opts.keyId);
   }
 
   /** Load an existing device unwrap key, or null if none exists yet. */
@@ -118,10 +118,18 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-async function idbPut(keyId: string, value: StoredUnwrapKey): Promise<void> {
+/** Store `value` unless the slot is taken, in one transaction, and return what the slot holds. */
+async function idbAdd(keyId: string, value: StoredUnwrapKey): Promise<StoredUnwrapKey> {
   const db = await openDb();
-  await tx(db, "readwrite", (store) => store.put(value, keyId));
+  const held = await tx(db, "readwrite", (store) => {
+    const existing = store.get(keyId);
+    existing.onsuccess = () => {
+      if (!existing.result) store.put(value, keyId);
+    };
+    return existing;
+  });
   db.close();
+  return (held as StoredUnwrapKey | undefined) ?? value;
 }
 
 async function idbGet(keyId: string): Promise<StoredUnwrapKey | null> {
@@ -137,9 +145,11 @@ function tx<T>(
   run: (store: IDBObjectStore) => IDBRequest<T>,
 ): Promise<T> {
   return new Promise((resolve, reject) => {
-    const store = db.transaction(IDB_STORE, mode).objectStore(IDB_STORE);
-    const req = run(store);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    const transaction = db.transaction(IDB_STORE, mode);
+    const req = run(transaction.objectStore(IDB_STORE));
+    // A write only counts once its transaction commits.
+    transaction.oncomplete = () => resolve(req.result);
+    transaction.onerror = () => reject(transaction.error ?? req.error);
+    transaction.onabort = () => reject(transaction.error);
   });
 }

@@ -1,10 +1,12 @@
 import { WebCryptoControlKey } from "../chains/stellar/WebCryptoControlKey";
 import { WebCryptoDeviceUnwrapKey } from "../chains/stellar/WebCryptoDeviceUnwrapKey";
-import { parseMasterDEK, zeroize } from "./dek";
+import { zeroize, type MasterDEK } from "./dek";
 import { PublicKey } from "@solana/web3.js";
 import { StrKey } from "@stellar/stellar-sdk";
-import { nativeAddress, parseAppSalt, type NativeChain } from "./derive";
+import { nativeAddress, parseAppSalt, unknownChain, type NativeChain } from "./derive";
+import { deviceFactorFromUnwrapKey } from "./factor";
 import { idbWrapStore } from "./idbWrapStore";
+import { clearAllWraps, findDek, holdsAnyWrap } from "./localWraps";
 
 /**
  * Before the vault, the kit kept the spend key, the device unwrap key and the
@@ -29,19 +31,32 @@ export async function dropLegacyCopies(
 
   const unwrapKeyId = `${userId}:${appSalt}`;
   const unwrap = await WebCryptoDeviceUnwrapKey.load({ keyId: unwrapKeyId });
-  const store = idbWrapStore();
-  const wrap = await store.get(userId);
-  if (!unwrap || !wrap) return;
-  const dek = parseMasterDEK(await unwrap.unwrap(wrap));
-  try {
-    if (nativeAddress(dek, chain, parseAppSalt(appSalt)) !== vaultAddress) return;
-  } finally {
-    zeroize(dek);
+  if (!unwrap) return;
+  const salt = parseAppSalt(appSalt);
+  const wraps = { store: idbWrapStore(), userId, appSalt: salt };
+  const factor = deviceFactorFromUnwrapKey(unwrap);
+  const opensVaultAccount = (dek: MasterDEK) => nativeAddress(dek, chain, salt) === vaultAddress;
+  for (let held; (held = await findDek(wraps, chain, factor.unwrap, opensVaultAccount)); ) {
+    zeroize(held.dek);
+    await wraps.store.clear(held.slot);
   }
+  // The device key goes last: any wrap still here needs it.
+  if (await holdsAnyWrap(wraps)) return;
+  await clearAllWraps(wraps);
   await WebCryptoDeviceUnwrapKey.remove(unwrapKeyId);
-  await store.clear(userId);
 }
 
-function addressOf(chain: NativeChain, publicKey: Uint8Array): string {
-  return chain === "solana" ? new PublicKey(publicKey).toBase58() : StrKey.encodeEd25519PublicKey(Buffer.from(publicKey));
+/** The address a stored Ed25519 control key opens; null on a chain that never stored one. */
+function addressOf(chain: NativeChain, publicKey: Uint8Array): string | null {
+  switch (chain) {
+    case "solana":
+      return new PublicKey(publicKey).toBase58();
+    case "stellar":
+      return StrKey.encodeEd25519PublicKey(Buffer.from(publicKey));
+    case "starknet":
+    case "evm":
+      return null;
+    default:
+      return unknownChain(chain);
+  }
 }

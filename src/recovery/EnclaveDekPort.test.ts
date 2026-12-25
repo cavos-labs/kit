@@ -139,7 +139,7 @@ describe("toEnclaveDekPort", () => {
     expect(lookup).toHaveBeenCalledWith({ provider: "google", subject: "subject-1", idToken });
   });
 
-  it("treats a rejected identity lookup as not enrolled", async () => {
+  it("does not take a lookup that failed for a new user", async () => {
     const idToken = [
       Buffer.from(JSON.stringify({ alg: "RS256" })).toString("base64url"),
       Buffer.from(JSON.stringify({ iss: "https://accounts.google.com", sub: "subject-1" })).toString(
@@ -152,7 +152,7 @@ describe("toEnclaveDekPort", () => {
       recover: jest.fn(),
       lookupDekEnrollment: async () => {
         throw new Error(
-          'kit/social-recovery: /api/recovery/social/enrollment -> 400 {"error":"app_id and wallet_address are required"}',
+          "offline",
         );
       },
     } as unknown as SocialRecoveryClient);
@@ -160,6 +160,6 @@ describe("toEnclaveDekPort", () => {
       port.lookupDek({
         credential: { idToken, tokenFingerprint: "fp", provider: "google" },
       }),
-    ).resolves.toBeNull();
+    ).rejects.toThrow("offline");
   });
 });

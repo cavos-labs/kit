@@ -1,3 +1,5 @@
+import type { Chain } from "../Cavos";
+
 /**
  * How a device that is not a signer yet gets authorized.
  *
@@ -38,7 +40,7 @@ export interface DeviceAuthorizationInput {
    * enclave held could spend immediately. Native Ed25519 now unwraps a DEK
    * instead, so Stellar follows the app's approval method like Solana.
    */
-  chain?: "starknet" | "solana" | "stellar";
+  chain?: Chain;
 }
 
 export function resolveDeviceAuthorization(

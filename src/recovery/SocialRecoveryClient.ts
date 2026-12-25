@@ -119,18 +119,18 @@ export class SocialRecoveryClient {
       subject: params.subject,
     });
     if (this.opts.environment) query.set("environment", this.opts.environment);
-    let row: { enrolled?: unknown; wallet_address?: unknown } | null = null;
     const url = new URL("/api/recovery/social/enrollment", this.opts.baseUrl);
     url.search = query.toString();
-    try {
-      const response = await fetch(url, {
-        headers: { Accept: "application/json", Authorization: `Bearer ${params.idToken}` },
-      });
-      if (!response.ok) return null;
-      row = await response.json();
-    } catch {
-      return null;
+    const response = await fetch(url, {
+      headers: { Accept: "application/json", Authorization: `Bearer ${params.idToken}` },
+    });
+    // Not knowing is not "no": taking it for a new user would create a second DEK.
+    if (response.status === 401 || response.status === 429 || response.status >= 500) {
+      throw new Error("kit/social-recovery: Cavos could not check this account. Try again in a moment.");
     }
+    if (!response.ok) return null;
+    const row = (await response.json()) as { enrolled?: unknown; wallet_address?: unknown; recovery?: unknown } | null;
+    if (row?.recovery === "off") throw new Error("kit/social-recovery: recovery_revoked");
     if (!row?.enrolled || typeof row.wallet_address !== "string" || !row.wallet_address) {
       return null;
     }
@@ -139,6 +139,8 @@ export class SocialRecoveryClient {
 
   async enroll(params: {
     walletAddress: string;
+    /** The registry network the wallet is on. One address can be on several. */
+    network?: string;
     credential: SocialRecoveryCredential;
     dek?: Uint8Array;
   }): Promise<{ sessionId: string; result: SocialRecoveryResult }> {
@@ -146,7 +148,7 @@ export class SocialRecoveryClient {
       params.walletAddress,
       "enroll",
       params.credential,
-      Boolean(params.dek),
+      { dekEnroll: Boolean(params.dek), network: params.network },
     );
     const channelKey = await verifiedChannelKey(
       session.session_id,
@@ -178,11 +180,15 @@ export class SocialRecoveryClient {
 
   async recover(params: {
     walletAddress: string;
+    /** The registry network the wallet is on. One address can be on several. */
+    network?: string;
     credential: SocialRecoveryCredential;
     authorizations?: ChainAuthorization[];
     recipientPublicSec1?: Uint8Array;
   }): Promise<{ sessionId: string; result: SocialRecoveryResult }> {
-    const session = await this.start(params.walletAddress, "recover", params.credential).catch(async (error) => {
+    const session = await this.start(params.walletAddress, "recover", params.credential, {
+      network: params.network,
+    }).catch(async (error) => {
       const release = mismatchedRelease(error);
       if (release === null) throw error;
       await WebCryptoLoginKey.signInWith(this.opts.appId, release);
@@ -222,7 +228,7 @@ export class SocialRecoveryClient {
     walletAddress: string,
     action: SocialRecoveryAction,
     credential: SocialRecoveryCredential,
-    dekEnroll = false,
+    { dekEnroll = false, network }: { dekEnroll?: boolean; network?: string } = {},
   ): Promise<StartedSession> {
     const loginRelease = (await this.loginKey())?.enclaveRelease;
     return this.fetchJson("/api/recovery/social/sessions", {
@@ -231,6 +237,7 @@ export class SocialRecoveryClient {
         app_id: this.opts.appId,
         ...(this.opts.environment ? { environment: this.opts.environment } : {}),
         wallet_address: walletAddress,
+        ...(network ? { network } : {}),
         action,
         // An app may offer every provider, so the one this credential came from
         // decides the policy. Control planes predating that ignore the field and

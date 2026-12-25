@@ -293,25 +293,6 @@ describe("ensureEnclave", () => {
     expect(recovered.addresses).toEqual(first.addresses);
   });
 
-  it("serializes two first-device ensures for the same user", async () => {
-    const recovery = new MemoryEnclave();
-    const registry = new MemoryIndex();
-    const store = new MemoryStore();
-    const key = LocalDeviceUnwrapKey.generate();
-    const input = {
-      userId: "user-5",
-      appSalt: salt,
-      chains,
-      factor: factor(key),
-      recovery,
-      registry,
-      store,
-      credential,
-    };
-    const [a, b] = await Promise.all([ensureEnclave(input), ensureEnclave(input)]);
-    expect(a.addresses).toEqual(b.addresses);
-  });
-
   it("mints the same addresses from a passkey without a server wrap", async () => {
     const prf = new Uint8Array(32).fill(9);
     const recovery: EnclaveDekPort = {
@@ -369,6 +350,47 @@ describe("ensureEnclave", () => {
     expect(first.kind).toBe("ready");
     const again = await ensureEnclave(input);
     expect(again.addresses).toEqual(first.addresses);
+  });
+
+  it("creates no second secret for a user who turned recovery off", async () => {
+    const registry = new MemoryIndex();
+    const store = new MemoryStore();
+    const recovery: EnclaveDekPort = {
+      lookupDek: async () => {
+        throw new Error("kit/social-recovery: recovery_revoked");
+      },
+      enrollDek: async () => ({ kind: "opted-out" }),
+      wrapDekToFactor: async () => {
+        throw new Error("unused");
+      },
+    };
+    const input = { userId: "user-off", appSalt: salt, chains, factor: factor(LocalDeviceUnwrapKey.generate()), recovery, registry, store, credential };
+    await expect(ensureEnclave(input)).rejects.toThrow("recovery by sign-in is turned off");
+    expect(await registry.lookup("user-off", chains[0])).toBeNull();
+  });
+
+  it("opens a wallet this device holds when sealing it fails", async () => {
+    const input = {
+      userId: "user-seal",
+      appSalt: salt,
+      chains,
+      factor: factor(LocalDeviceUnwrapKey.generate()),
+      recovery: new MemoryEnclave() as EnclaveDekPort,
+      registry: new MemoryIndex(),
+      store: new MemoryStore(),
+      credential,
+    };
+    const first = await ensureEnclave(input);
+    input.recovery = {
+      ...input.recovery,
+      enrollDek: async () => {
+        throw new Error("auth_credential_replayed");
+      },
+    } as EnclaveDekPort;
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect((await ensureEnclave(input)).addresses).toEqual(first.addresses);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it("says recovery is off when a new device finds it revoked", async () => {

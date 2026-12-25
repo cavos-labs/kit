@@ -12,6 +12,7 @@ import {
   parseAppSalt,
   solanaAddressFromSeed,
   stellarAddressFromSeed,
+  type NativeChain,
 } from "./derive";
 
 const dek = parseMasterDEK(new Uint8Array(32).fill(0x11));
@@ -88,5 +89,18 @@ describe("native addresses", () => {
 
   it("Solana and Stellar addresses differ for the same DEK", () => {
     expect(nativeAddress(dek, "solana", salt)).not.toBe(nativeAddress(dek, "stellar", salt));
+  });
+
+  // Changing any of these would move every user to an empty wallet.
+  it.each([
+    ["solana", "A5VpYVk6KvASprR4NXpxqgyzSNmA1EQo6JrYbM8fLC9h"],
+    ["stellar", "GCH6T52YY4YDG7ED5QLGDO53IVRQQ33QKEYKJBBEECAUALVTPL5MDQAD"],
+    ["starknet", "0x2aadaadd87815f1a431403a7cb8ef3174ee5fa5385f1597ed049b80f7bdb3d5"],
+  ] as const)("keeps the published %s address", (chain, address) => {
+    expect(nativeAddress(dek, chain, salt)).toBe(address);
+  });
+
+  it("refuses a chain it does not know", () => {
+    expect(() => nativeAddress(dek, "bitcoin" as NativeChain, salt)).toThrow('unknown chain "bitcoin"');
   });
 });

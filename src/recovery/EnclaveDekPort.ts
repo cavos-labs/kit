@@ -6,28 +6,23 @@ import { LOGIN_RELEASE_MISMATCH, type SocialRecoveryClient } from "./SocialRecov
 
 export function toEnclaveDekPort(
   client: Pick<SocialRecoveryClient, "enroll" | "recover" | "lookupDekEnrollment">,
+  network?: string,
 ): EnclaveDekPort {
   return {
     async lookupDek(params) {
-      const subject = readTokenSubject(params.credential.idToken);
-      try {
-        const row = await client.lookupDekEnrollment({
-          provider: params.credential.provider,
-          subject,
-          idToken: params.credential.idToken,
-        });
-        return row ? { address: row.wallet_address } : null;
-      } catch {
-        // Production still answers this GET with wallet_address only. A miss
-        // is not a failed login: this device mints or uses its local wrap.
-        return null;
-      }
+      const row = await client.lookupDekEnrollment({
+        provider: params.credential.provider,
+        subject: readTokenSubject(params.credential.idToken),
+        idToken: params.credential.idToken,
+      });
+      return row ? { address: row.wallet_address } : null;
     },
     async enrollDek(params) {
       let result;
       try {
         ({ result } = await client.enroll({
           walletAddress: params.address,
+          ...(network ? { network } : {}),
           credential: params.credential,
           dek: params.dek,
         }));
@@ -54,6 +49,7 @@ export function toEnclaveDekPort(
     async wrapDekToFactor(params) {
       const { result } = await client.recover({
         walletAddress: params.address,
+        ...(network ? { network } : {}),
         credential: params.credential,
         authorizations: [],
         recipientPublicSec1: params.recipientSec1,

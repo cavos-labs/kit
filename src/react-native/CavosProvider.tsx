@@ -29,6 +29,7 @@ export interface CavosConfig {
   paymasterApiKey?: string;
   authBackendUrl?: string;
   rpcUrl?: string;
+  evmRpcUrls?: Readonly<Record<number, string>>;
   redirectUri: string;
   rpId: string;
   minimumKeySecurity?: MinimumKeySecurity;
@@ -115,6 +116,7 @@ export function CavosProvider(props: { config: CavosConfig; modal?: CavosModalCo
       environment: cfg.environment,
       backendUrl: cfg.authBackendUrl,
       rpcUrl: cfg.rpcUrl,
+      evmRpcUrls: cfg.evmRpcUrls,
       paymasterApiKey: cfg.paymasterApiKey,
       minimumKeySecurity: cfg.minimumKeySecurity,
       ...(connectOpts?.passkey
@@ -180,7 +182,7 @@ export function CavosProvider(props: { config: CavosConfig; modal?: CavosModalCo
 
   const execute = useCallback(async (calls: ChainCall[], opts?: ExecuteOptions) => {
     if (!wallet || wallet.chain !== "starknet") {
-      throw new Error("kit/native: context execute is Starknet-only; use the typed wallet on Solana or Stellar");
+      throw new Error("kit/native: context execute is Starknet-only; use the typed wallet on other chains");
     }
     return wallet.execute(calls, opts);
   }, [wallet]);
@@ -193,7 +195,7 @@ export function CavosProvider(props: { config: CavosConfig; modal?: CavosModalCo
   const enrollPasskeyDefault = useCallback(async () => {
     if (!wallet || !identity || wallet.status !== "ready") throw new Error("kit/native: ready wallet required");
     if (wallet.chain !== "stellar") {
-      throw new Error("kit/native: adding a passkey is not available on Solana and Starknet in React Native yet");
+      throw new Error("kit/native: adding a passkey is only available on Stellar in React Native for now");
     }
     const passkey = new NativePasskeyPrf({ rpId: config.rpId, rpName: modal?.appName ?? "Cavos" });
     const result = await passkey.enroll({

@@ -1,4 +1,5 @@
 import { SystemProgram, VersionedMessage, type MessageCompiledInstruction } from "@solana/web3.js";
+import { visible } from "./parseEvmMessage";
 import { emptyParsed, flag, formatUnits, short, type ParsedTx } from "./policy";
 
 const SYSTEM_PROGRAM = SystemProgram.programId.toBase58();
@@ -29,7 +30,7 @@ const TOKEN_ACCOUNT_RENT = 2_039_280n;
  * program not listed here, is outside every limit.
  */
 export function parseSolanaMessage(bytes: Uint8Array, account: string): ParsedTx {
-  const tx = emptyParsed();
+  const tx = emptyParsed("solana");
   let message: VersionedMessage;
   try {
     message = VersionedMessage.deserialize(bytes);
@@ -47,6 +48,7 @@ export function parseSolanaMessage(bytes: Uint8Array, account: string): ParsedTx
   for (const ix of message.compiledInstructions) {
     const program = keys[ix.programIdIndex];
     const roles = ix.accountKeyIndexes.flatMap((index, position) => (index === self ? [position] : []));
+    if (program === MEMO) tx.lines.push({ kind: "action", text: `With the memo "${visible(new TextDecoder().decode(ix.data))}"` });
     if (program === COMPUTE_BUDGET || roles.length === 0 || program === MEMO) continue;
     const accounts = ix.accountKeyIndexes.map((index) => keys[index]);
 
@@ -79,12 +81,38 @@ export function parseSolanaMessage(bytes: Uint8Array, account: string): ParsedTx
         tx.lines.push({ kind: "action", text: `Open a token account (${formatUnits(TOKEN_ACCOUNT_RENT, 9)} SOL)` });
       }
     } else {
-      flag(tx, "Call a program", program);
+      const known = describeKnown(program, ix.data, accounts);
+      flag(tx, known?.text ?? "Call a program", known ? known.target : program);
     }
   }
 
   if (self === 0) readFee(message, tx);
   return tx;
+}
+
+const SYSTEM_ASSIGN = 1;
+
+/** Instructions that give something away, named so the user can tell. They are never inside a limit. */
+function describeKnown(program: string | undefined, data: Uint8Array, accounts: (string | undefined)[]): { text: string; target?: string } | undefined {
+  if (program === SYSTEM_PROGRAM && readU32(data, 0) === SYSTEM_ASSIGN) return { text: "Hand this account over to a program" };
+  if (!program || !TOKEN_PROGRAMS.has(program)) return undefined;
+  switch (data[0]) {
+    case 3:
+      return { text: "Send tokens", target: accounts[1] };
+    case 4:
+      return { text: "Let another address spend your tokens", target: accounts[1] };
+    case 13:
+      return { text: "Let another address spend your tokens", target: accounts[2] };
+    case 6:
+      return { text: "Change who controls your token account", target: accounts[0] };
+    case 8:
+    case 15:
+      return { text: "Destroy tokens you hold" };
+    case 9:
+      return { text: "Close your token account and send its SOL away", target: accounts[1] };
+    default:
+      return undefined;
+  }
 }
 
 /** The fee payer is the first key. Its fee is a spend like any other. */

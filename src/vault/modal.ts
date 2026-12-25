@@ -3,7 +3,7 @@ import { PasskeyPrf } from "../chains/stellar/PasskeyPrf";
 import type { PasskeyPrfProvider } from "../signer/PasskeyProvider";
 import { POPUP_READY, POPUP_RESULT, type PopupIntent, type PopupResult } from "./protocol";
 import type { Line } from "./policy";
-import { canTrackVisibility, hostOf, renderReview } from "./review";
+import { canTrackVisibility, hostOf, renderReview, type ReviewContext } from "./review";
 import { armableButton, button, el, setEnabled, sheet, type Armable, type Sheet } from "./ui";
 
 /** Approve fills in over this long once the modal is seen, so a click aimed at something else cannot land on it. */
@@ -39,8 +39,8 @@ export class VaultModal {
     private readonly setVisible: (visible: boolean) => void,
   ) {}
 
-  review(lines: Line[], network: string): Promise<boolean> {
-    return this.serial(() => this.showReview(lines, network));
+  review(lines: Line[], context: ReviewContext): Promise<boolean> {
+    return this.serial(() => this.showReview(lines, context));
   }
 
   consent(action: ConsentAction): Promise<boolean> {
@@ -76,9 +76,9 @@ export class VaultModal {
     this.setVisible(false);
   }
 
-  private async showReview(lines: Line[], network: string): Promise<boolean> {
+  private async showReview(lines: Line[], context: ReviewContext): Promise<boolean> {
     const view = await this.open();
-    renderReview(view, lines, network, hostOf(this.origin));
+    renderReview(view, lines, context, hostOf(this.origin));
     return new Promise((resolve) => {
       const reject = button("Reject", "secondary");
       let settled = false;
@@ -100,12 +100,7 @@ export class VaultModal {
       const approve = armableButton("Approve");
       view.actions.append(approve.node, reject);
       approve.node.onclick = () => void finish(true);
-      // Where the browser can tell (Intersection Observer v2), Approve arms only
-      // while the page is not covering or fading the frame. Elsewhere (Safari)
-      // it cannot, and the arming delay is the only guard against a click aimed
-      // at something else.
-      if (canTrackVisibility()) unguard = guard(view.card, approve);
-      else approve.arm(ARM_MS);
+      unguard = guard(view.card, approve);
     });
   }
 
@@ -160,7 +155,7 @@ export class VaultModal {
       confirm.node.onclick = () => void finish(true);
 
       let armed = false;
-      let visible = !canTrackVisibility();
+      let visible = false;
       const sync = () => {
         const ready = visible && (!typed || typed.value.trim().toLowerCase() === "delete");
         if (ready === armed) return;
@@ -169,23 +164,19 @@ export class VaultModal {
         else confirm.disarm();
       };
       if (typed) typed.oninput = sync;
-      if (canTrackVisibility()) {
-        unguard = guard(view.card, {
-          node: confirm.node,
-          arm: () => {
-            visible = true;
-            armed = false;
-            sync();
-          },
-          disarm: () => {
-            visible = false;
-            armed = false;
-            confirm.disarm();
-          },
-        });
-      } else {
-        sync();
-      }
+      unguard = guard(view.card, {
+        node: confirm.node,
+        arm: () => {
+          visible = true;
+          armed = false;
+          sync();
+        },
+        disarm: () => {
+          visible = false;
+          armed = false;
+          confirm.disarm();
+        },
+      });
     });
   }
 
@@ -283,22 +274,55 @@ function viewportReady(): Promise<void> {
   });
 }
 
+/** Smaller than this, the frame cannot show what is being approved next to the button. */
+const MIN_WIDTH = 240;
+const MIN_HEIGHT = 280;
+
+/** The page can move the frame under a still cursor, so a click only counts once the cursor has been in it this long. */
+const SETTLE_MS = 500;
+
 /**
- * Arms Approve only while the modal is actually on screen: covering or fading
- * the frame from the embedding page disarms it and the fill starts over.
+ * Arms a button only while the whole sheet is on screen in a frame of a usable
+ * size. The page owns the frame, so it could shrink or clip it down to the
+ * button. Where the browser can tell (Intersection Observer v2, not Safari),
+ * covering or fading the frame disarms it too.
  */
-function guard(target: Element, approve: Armable): () => void {
-  let visible = false;
+function guard(sheet: Element, target: Armable): () => void {
+  let armed = false;
+  let seen = false;
+  const sync = () => {
+    const now = seen && window.innerWidth >= MIN_WIDTH && window.innerHeight >= MIN_HEIGHT;
+    if (now === armed) return;
+    armed = now;
+    if (armed) target.arm(ARM_MS);
+    else target.disarm();
+  };
   const observer = new IntersectionObserver(
-    ([entry]) => {
-      const now = (entry as IntersectionObserverEntry & { isVisible?: boolean }).isVisible === true;
-      if (now === visible) return;
-      visible = now;
-      if (visible) approve.arm(ARM_MS);
-      else approve.disarm();
+    (entries) => {
+      const entry = entries[entries.length - 1] as IntersectionObserverEntry & { isVisible?: boolean };
+      seen = entry.intersectionRatio >= 0.98 && entry.isVisible !== false;
+      sync();
     },
-    { threshold: [0], trackVisibility: true, delay: 100 } as IntersectionObserverInit,
+    { threshold: [0, 0.5, 0.9, 0.98, 1], ...(canTrackVisibility() ? { trackVisibility: true, delay: 100 } : {}) } as IntersectionObserverInit,
   );
-  observer.observe(target);
-  return () => observer.disconnect();
+  observer.observe(sheet);
+  window.addEventListener("resize", sync);
+  let entered = performance.now();
+  const onOver = (event: PointerEvent) => {
+    if (event.relatedTarget === null) entered = performance.now();
+  };
+  const onClick = (event: Event) => {
+    const mouse = (event as PointerEvent).pointerType === "mouse";
+    if (!mouse || !target.node.contains(event.target as Node) || performance.now() - entered >= SETTLE_MS) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  document.addEventListener("pointerover", onOver, true);
+  document.addEventListener("click", onClick, true);
+  return () => {
+    observer.disconnect();
+    window.removeEventListener("resize", sync);
+    document.removeEventListener("pointerover", onOver, true);
+    document.removeEventListener("click", onClick, true);
+  };
 }
